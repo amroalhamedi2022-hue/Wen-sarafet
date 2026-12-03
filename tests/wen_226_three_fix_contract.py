@@ -22,6 +22,8 @@ def at(path):
 allowed = {
     ".github/workflows/unsigned-release-candidate.yml",
     "app/build.gradle",
+    "app/src/main/java/app/wensarafet/tracker/UssdCodes.java",
+    "tests/FinanceCoreTest.java",
     "app/src/main/java/app/wensarafet/tracker/BalanceReclassificationRules.java",
     "app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java",
     "app/src/main/java/app/wensarafet/tracker/MainActivity.java",
@@ -60,7 +62,7 @@ for path in (
 
 gradle = at("app/build.gradle").replace(
     '        versionCode 31\n        versionName "2.2.5"',
-    '        versionCode 32\n        versionName "2.2.6"',
+    '        versionCode 33\n        versionName "2.2.7"',
 )
 assert present("app/build.gradle") == gradle, "Gradle changed beyond the release version"
 
@@ -90,3 +92,13 @@ assert "Intent.ACTION_PICK" in picker
 manifest = present("app/src/main/AndroidManifest.xml")
 assert "android.permission.INTERNET" not in manifest
 print("PASS: v2.2.6 contains only the three approved fixes and preserves protected behavior")
+
+# The only runtime code change relative to the published v2.2.6 source.
+previous = "cc24c4bb6a6eb239fdd24f2b6b60dad0aa869552"
+runtime_changes = set(git("diff", "--name-only", previous, "--", "app/src", "glass-engine").splitlines())
+assert runtime_changes == {"app/src/main/java/app/wensarafet/tracker/UssdCodes.java"}, runtime_changes
+ussd_path = "app/src/main/java/app/wensarafet/tracker/UssdCodes.java"
+expected = git("show", f"{previous}:{ussd_path}")
+expected = expected.replace('pin + "*" + mobile + "*" + amount + "*1#"', 'mobile + "*" + amount + "*" + pin + "#"')
+assert present(ussd_path) == expected, "Unapproved USSD change"
+print("PASS: v2.2.7 changes only Jawwal Pay friend and merchant USSD runtime code")
