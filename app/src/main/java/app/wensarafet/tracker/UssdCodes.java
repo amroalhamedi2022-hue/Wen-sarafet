@@ -4,11 +4,11 @@ public final class UssdCodes {
     private UssdCodes() {}
 
     public static String jawwalFriend(String pin, String mobile, String amount) {
-        return "*110*1*" + pin + "*" + mobile + "*" + amount + "*1#";
+        return "*110*1*" + mobile + "*" + amount + "*" + pin + "#";
     }
 
     public static String jawwalMerchant(String pin, String mobile, String amount) {
-        return "*110*2*" + pin + "*" + mobile + "*" + amount + "*1#";
+        return "*110*2*" + mobile + "*" + amount + "*" + pin + "#";
     }
 
     public static String bankOfPalestine(String pin) {
