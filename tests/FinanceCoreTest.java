@@ -54,8 +54,8 @@ public final class FinanceCoreTest {
         try { DebtLedgerRules.allocatePayment(1L, Arrays.asList(Long.MAX_VALUE, 1L)); fail("debt total overflow accepted"); }
         catch (ArithmeticException expected) {}
 
-        equalsText("*110*1*1234*0591234567*25.5*1#", UssdCodes.jawwalFriend("1234", "0591234567", "25.5"), "jawwal friend code");
-        equalsText("*110*2*1234*0591234567*25.5*1#", UssdCodes.jawwalMerchant("1234", "0591234567", "25.5"), "jawwal merchant code");
+        equalsText("*110*1*0591234567*25.5*1234#", UssdCodes.jawwalFriend("1234", "0591234567", "25.5"), "jawwal friend code");
+        equalsText("*110*2*0591234567*25.5*1234#", UssdCodes.jawwalMerchant("1234", "0591234567", "25.5"), "jawwal merchant code");
         equalsText("*267*1234#", UssdCodes.bankOfPalestine("1234"), "bank code");
         equalsText("*370*1*1*0591234567*25.5#", UssdCodes.palPay("0591234567", "25.5"), "palpay code");
 
