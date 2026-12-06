@@ -92,6 +92,8 @@ public final class MainActivity extends Activity {
      */
     @Override public void setContentView(View next) {
         if (next == null) return;
+        WenTouchRipple.bindTree(next);
+        next.post(() -> WenTouchRipple.bindTree(next));
         next.setTag(Boolean.TRUE); // Ui.animateScreen avoids a duplicate full-screen animation.
         FrameLayout.LayoutParams match = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -101,8 +103,7 @@ public final class MainActivity extends Activity {
             super.setContentView(screenHost);
             screenHost.addView(next, match);
             activeScreen = next;
-            if ((Ui.isLiquidTheme(this) || visualMotion.hasFabTransition())
-                    && visualMotion.transition(screenHost, null, next,
+            if (visualMotion.transition(screenHost, null, next,
                             startupResolved && db != null && !addScreenVisible
                                     && !subScreenVisible && !lockScreenVisible
                                     && !activationScreenVisible, currentTab)) return;
@@ -126,8 +127,7 @@ public final class MainActivity extends Activity {
         activeScreen = next;
         // Only the VIEW transition is replaced for opt-in Liquid designs.
         // If disabled or on a protected screen, the original path remains.
-        if ((Ui.isLiquidTheme(this) || visualMotion.hasFabTransition())
-                && visualMotion.transition(screenHost, previous, next,
+        if (visualMotion.transition(screenHost, previous, next,
                         startupResolved && db != null && !addScreenVisible
                                 && !subScreenVisible && !lockScreenVisible
                                 && !activationScreenVisible, currentTab)) return;
@@ -158,8 +158,7 @@ public final class MainActivity extends Activity {
     // Visual swipe dispatch is opt-in and never handles a financial action.
     // It routes only through the four ORIGINAL tab TextView click listeners.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (Ui.isLiquidTheme(this)
-                && visualMotion.interceptSwipe(event, screenHost, activeScreen,
+        if (visualMotion.interceptSwipe(event, screenHost, activeScreen,
                         startupResolved && db != null && !subScreenVisible
                                 && !addScreenVisible && !lockScreenVisible
                                 && !activationScreenVisible,
@@ -3851,7 +3850,7 @@ public final class MainActivity extends Activity {
             List<String> details=AuditPresentation.details(entry.action,entry.before,entry.after,
                     accounts,categories,currencies,debtNames,debtCurrencies,personNames);
             LinearLayout card=Ui.column(this);
-            card.setPadding(Ui.dp(this,16),Ui.dp(this,13),Ui.dp(this,16),Ui.dp(this,14));
+            card.setPadding(Ui.dp(this,14),Ui.dp(this,9),Ui.dp(this,14),Ui.dp(this,9));
             card.setBackground(Ui.glassListBackground(this,18));
             card.setElevation(Ui.dp(this,1));
             TextView heading=Ui.text(this,title,15,Ui.TEXT,true);
@@ -3868,7 +3867,7 @@ public final class MainActivity extends Activity {
                     details.size()>2?"اضغط لعرض "+(details.size()-2)+" تفاصيل إضافية":
                             "اضغط لعرض تفاصيل هذا التغيير",
                     12,Ui.VIOLET,true);
-            card.addView(more,fieldWrapParams());
+            // Explicit Details button below replaces the redundant text-only hint.
             card.setOnClickListener(v->{
                 ScrollView detailScroll=new ScrollView(this);
                 LinearLayout content=Ui.column(this);
@@ -3888,24 +3887,42 @@ public final class MainActivity extends Activity {
                 dialog.show();
             });
             Ui.pressAnimation(card);
+            LinearLayout actions=Ui.row(this);
+            Button detailsButton=miniButton("التفاصيل");
+            detailsButton.setOnClickListener(v->card.performClick());
+            actions.addView(detailsButton,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
             if(entry.undoable && "transactions".equals(entry.table)) {
                 boolean deleted="DELETE".equals(entry.action);
-                Button undo=miniButton(deleted?"↶ استرجاع العملية المحذوفة":"↶ تراجع عن تغيير التصنيف");
+                boolean added="ADD".equals(entry.action)||"RESTORE".equals(entry.action);
+                Button undo=miniButton(deleted?"استرجاع":added?"تراجع عن الإضافة":"تراجع");
                 undo.setOnClickListener(v->new AlertDialog.Builder(this)
-                    .setTitle(deleted?"استرجاع العملية المحذوفة؟":"تراجع عن التصنيف؟")
-                    .setMessage(deleted?"ستُسترجع العملية اليدوية والرصيد داخل معاملة واحدة؛ لا يشمل الديون والتحويلات.":
-                            "سيُعاد التصنيف السابق بعد فحص عدم تغيّر العملية. لا يوجد تراجع مالي تلقائي عن حركات الدين.")
-                    .setNegativeButton("إلغاء",null).setPositiveButton("تراجع",(d,w)->{
+                    .setTitle(deleted?"استرجاع العملية المحذوفة؟":added?"التراجع عن إضافة العملية؟":"تراجع عن التصنيف؟")
+                    .setMessage(deleted?"ستُسترجع العملية والرصيد داخل معاملة واحدة بعد فحص السلامة.":
+                            added?"ستُعكس العملية المالية ويُحفظ سجل لاسترجاعها، إذا كان ذلك آمنًا للرصيد.":"سيُعاد التصنيف السابق دون إعادة الخصم أو الإضافة للرصيد.")
+                    .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
                         try{
                             if(deleted)db.undoDeletedSimpleTransaction(entry.id);
+                            else if(added)db.undoAddedSimpleTransaction(entry.id);
                             else db.undoLatestSimpleCategoryChange(entry.id);
+                            Toast.makeText(this,"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
                             showAuditHistory(safePage,query,selectedTable);
                         }catch(Exception error){
                             Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
                         }
                     }).show());
-                card.addView(undo,fieldWrapParams());
+                actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+            }else{
+                card.addView(Ui.text(this,entry.undone?"تم التراجع عن هذا الحدث":
+                        "التراجع غير متاح لهذا الحدث: قد تكون البيانات غير مكتملة أو توجد حركات مرتبطة أو تغييرات أحدث.",
+                        11,Ui.MUTED,false),fieldWrapParams());
             }
+            if("transactions".equals(entry.table)&&db.getTransactionById(entry.recordId)!=null){
+                Button open=miniButton("فتح العملية");
+                open.setOnClickListener(v->{Models.Transaction transaction=db.getTransactionById(entry.recordId);
+                    if(transaction!=null)showTransactionDetails(transaction);});
+                actions.addView(open,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+            }
+            card.addView(actions,fieldWrapParams());
             body.addView(card,fieldWrapParams()); // WRAP_CONTENT: never clip audit details.
         }
 
