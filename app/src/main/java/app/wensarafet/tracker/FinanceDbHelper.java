@@ -14,7 +14,7 @@ import java.util.Locale;
 
 public final class FinanceDbHelper extends SQLiteOpenHelper {
     private static final String DB_NAME = "wen_sarafet.db";
-    static final int DB_VERSION = 15; // Shared with backup preflight; reject newer schema before replacement.
+    static final int DB_VERSION = 16; // Shared with backup preflight; reject newer schema before replacement.
     private final Context appContext;
 
     public FinanceDbHelper(Context context) {
@@ -42,6 +42,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         seed(db);
         createAuditSchema(db);
         createSafeUndoSchema(db);
+        UndoJournal.create(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -111,6 +112,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             // Refresh only audit triggers. Preserve all financial and historical rows.
             recreateAuditTriggers(db);
         }
+        if(oldVersion<16)UndoJournal.create(db); // additive, no edits to existing rows
     }
 
     private static void backfillLegacyPostedBalanceImpact(SQLiteDatabase db) {
@@ -237,7 +239,8 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public static final class AuditEntry {
         public long id,recordId,createdAt;
         public String table,action,before,after;
-        public boolean undoable, undone;
+        public boolean undoable, undone, redoable, grouped, partOfGroup;
+        public String blockedReason;
     }
     /** Guard shared by the history button and its execution to avoid stale/unsafe Undo. */
     private static final String SAFE_CATEGORY_UNDO_SQL =
@@ -257,7 +260,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     }
 
     private static String auditFilterTable(String filter) {
-        if ("transactions".equals(filter) || "debt_movements".equals(filter) ||
+        if ("undo_group".equals(filter) || "transactions".equals(filter) || "debt_movements".equals(filter) ||
                 "categories".equals(filter) || "accounts".equals(filter) ||
                 "transaction_splits".equals(filter)) return filter;
         return "";
@@ -285,13 +288,11 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         String pattern="%"+term+"%";
         List<AuditEntry> result=new ArrayList<>();
         try(Cursor c=getReadableDatabase().rawQuery("SELECT h.id,h.table_name,h.record_id,h.action,h.previous,h.current,h.created_at,"+
-                "CASE WHEN h.action='DELETE' AND h.table_name='transactions' AND h.undone=0 " +
+                "CASE WHEN EXISTS(SELECT 1 FROM undo_ranges ur WHERE h.id BETWEEN ur.first_id AND ur.last_id) THEN 0 " +
+                "WHEN h.action='GROUP' AND h.table_name='undo_group' AND EXISTS(SELECT 1 FROM undo_groups ug WHERE ug.audit_id=h.id AND ug.applied=1) THEN 1 " +
+                "WHEN h.action='DELETE' AND h.table_name='transactions' AND h.undone=0 " +
                 "AND EXISTS(SELECT 1 FROM deleted_transaction_snapshots ss WHERE ss.audit_id=h.id AND ss.restored_at IS NULL) " +
                 "AND NOT EXISTS(SELECT 1 FROM transactions other WHERE other.id=h.record_id) THEN 1 " +
-                "WHEN h.action IN ('ADD','RESTORE') AND h.table_name='transactions' AND h.undone=0 " +
-                "AND EXISTS(SELECT 1 FROM transactions t WHERE t.id=h.record_id AND " + SAFE_SIMPLE_MANUAL_EDIT +
-                "AND t.balance_impact_minor>=0) " +
-                "AND h.id=(SELECT MAX(next.id) FROM change_history next WHERE next.table_name='transactions' AND next.record_id=h.record_id) THEN 1 " +
                 "WHEN h.action='EDIT' AND h.table_name='transactions' AND h.undone=0 AND h.previous_category_id IS NOT NULL " +
                 "AND h.current_category_id IS NOT NULL AND h.previous_category_id!=h.current_category_id " +
                 "AND h.previous_type=h.current_type AND h.previous_account_id=h.current_account_id " +
@@ -303,7 +304,9 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 SAFE_CATEGORY_UNDO_SQL + ") " +
                 "AND h.id=(SELECT MAX(next.id) FROM change_history next " +
                 "WHERE next.table_name='transactions' AND next.record_id=h.record_id) " +
-                "THEN 1 ELSE 0 END,h.undone " +
+                "THEN 1 ELSE 0 END,h.undone, " +
+                "EXISTS(SELECT 1 FROM undo_groups ug WHERE ug.audit_id=h.id AND ug.applied=0), " +
+                "EXISTS(SELECT 1 FROM undo_ranges ur WHERE h.id BETWEEN ur.first_id AND ur.last_id) " +
                 "FROM change_history h WHERE (?='' OR h.table_name=?) " +
                  "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
                  "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?) " +
@@ -311,10 +314,20 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                          pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
             while(c.moveToNext()) {
                 AuditEntry a=new AuditEntry();a.id=c.getLong(0);a.table=c.getString(1);a.recordId=c.getLong(2);
-                a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;a.undone=c.getInt(8)==1;result.add(a);
+                a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;a.undone=c.getInt(8)==1;
+                a.redoable=c.getInt(9)==1;a.partOfGroup=c.getInt(10)==1;
+                a.grouped="undo_group".equals(a.table)&&"GROUP".equals(a.action);
+                result.add(a);
             }
         }
+        for(AuditEntry a:result)if(a.grouped&&(a.undoable||a.redoable))
+            a.blockedReason=UndoJournal.preview(getReadableDatabase(),a.id,a.redoable);
         return result;
+    }
+
+    public void replayAuditGroup(long auditId,boolean redo){
+        UndoJournal.replay(getWritableDatabase(),auditId,redo);
+        BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);
     }
 
     /** Undo a latest manual category edit only. The edit and audit mark commit together. */
@@ -322,6 +335,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            if(UndoJournal.isMember(writable,auditId))throw new IllegalArgumentException("تراجع من بطاقة العملية المترابطة بدل هذا الحدث الجزئي");
             long txId,oldCategory,account;
             String kind;
             try(Cursor c=writable.rawQuery(
@@ -359,33 +373,6 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         } finally {
             writable.endTransaction();
         }
-    }
-
-    /** Undo an unchanged, ordinary manual ADD/RESTORE; delete creates a full
-     * snapshot so the reversal itself can be restored through the existing gate. */
-    public void undoAddedSimpleTransaction(long auditId) {
-        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
-        try{
-            long id;
-            try(Cursor c=writable.rawQuery("SELECT t.id FROM change_history h JOIN transactions t ON t.id=h.record_id "+
-                    "WHERE h.id=? AND h.table_name='transactions' AND h.action IN ('ADD','RESTORE') AND h.undone=0 AND "+
-                    SAFE_SIMPLE_MANUAL_EDIT+"AND t.balance_impact_minor>=0 "+
-                    "AND h.id=(SELECT MAX(next.id) FROM change_history next WHERE next.table_name='transactions' AND next.record_id=t.id)",
-                    new String[]{String.valueOf(auditId)})){
-                if(!c.moveToFirst())throw new IllegalArgumentException("تغيّرت العملية أو لم تعد آمنة للتراجع");
-                id=c.getLong(0);
-            }
-            deleteTransaction(id);
-            try(Cursor c=writable.rawQuery("SELECT 1 FROM deleted_transaction_snapshots s JOIN change_history h ON h.id=s.audit_id "+
-                    "WHERE s.transaction_id=? AND h.id>? AND h.action='DELETE' AND s.restored_at IS NULL",
-                    new String[]{String.valueOf(id),String.valueOf(auditId)})){
-                if(!c.moveToFirst())throw new IllegalStateException("لم تُحفظ نسخة الاسترجاع؛ أُلغي التراجع");
-            }
-            ContentValues mark=new ContentValues();mark.put("undone",1);
-            if(writable.update("change_history",mark,"id=? AND undone=0",new String[]{String.valueOf(auditId)})!=1)
-                throw new IllegalStateException("تعذّر تسجيل التراجع");
-            writable.setTransactionSuccessful();
-        }finally{writable.endTransaction();BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);}
     }
 
     /** Deletion is permanent only for unused categories; referenced categories are archived. */
@@ -955,6 +942,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل رصيد حساب");
             long oldBalance;
             try(Cursor c=writable.rawQuery(
                     "SELECT balance_minor FROM accounts WHERE id=? AND active=1",
@@ -977,7 +965,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 event.put("created_at",System.currentTimeMillis());
                 writable.insertOrThrow("change_history",null,event);
             }
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         }finally {
             writable.endTransaction();
             BalanceWidgetProvider.updateAll(appContext);
@@ -1043,6 +1031,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(db,"إضافة عملية مالية");
             Models.Account source = getAccount(accountId);
             if (source == null || !isActiveAccount(db, accountId)) throw new IllegalArgumentException("الحساب غير موجود أو غير نشط");
             if (!source.currency.equals(currency)) throw new IllegalArgumentException("عملة الحساب لا تطابق العملية");
@@ -1119,7 +1108,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                         ? expenseBalanceImpact(db, amountMinor, categoryId, splits) : amountMinor;
                 applyBalanceEffect(db, type, balanceImpact, source.id, destination == null ? null : destination.id);
             }
-            db.setTransactionSuccessful();
+            UndoJournal.finish(db,journalGroup); db.setTransactionSuccessful();
             return txId;
         } finally {
             db.endTransaction();
@@ -1143,6 +1132,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable = getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تسجيل حركة دين");
             Models.Account account = getAccount(accountId);
             if (account == null || !isActiveAccount(writable, accountId) || !currency.equals(account.currency))
                 throw new IllegalArgumentException("الحساب غير صالح لهذه العملة");
@@ -1164,7 +1154,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 insertDebtMovement(writable, debtId, txId, "OPEN", amountMinor, createdAt, note);
                 recomputeDebt(writable, debtId);
             } else allocatePayment(writable, personId, direction, currency, txId, amountMinor, createdAt, note);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
             return txId;
         } finally {
             writable.endTransaction();
@@ -1182,6 +1172,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تسجيل سداد دين");
             long personId;
             String direction,currency;
             try(Cursor c=writable.rawQuery(
@@ -1223,7 +1214,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             applyBalanceEffect(writable,type,amountMinor,accountId,null);
             insertDebtMovement(writable,debtId,txId,"PAYMENT",amountMinor,now,safeNote);
             recomputeDebt(writable,debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
             return txId;
         }finally {
             writable.endTransaction();
@@ -1243,6 +1234,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تحويل بين العملات");
             Models.Account source=getAccount(sourceId), destination=getAccount(destinationId);
             if(source==null || destination==null || !isActiveAccount(writable,sourceId)
                     || !isActiveAccount(writable,destinationId))throw new IllegalArgumentException("الحساب غير متاح");
@@ -1272,7 +1264,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             ContentValues destinationUpdate=new ContentValues();destinationUpdate.put("balance_minor",newBalances[1]);
             if(writable.update("accounts",destinationUpdate,"id=? AND active=1",new String[]{String.valueOf(destination.id)})!=1)
                 throw new IllegalStateException("تعذر تحديث الحساب المستلم");
-            writable.setTransactionSuccessful();return id;
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();return id;
         } finally {
             writable.endTransaction();
             BalanceWidgetProvider.updateAll(appContext);
@@ -1355,6 +1347,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable = getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"استيراد عملية من رسالة");
             if (!isCapturePending(captureId)) return -1;
             Models.CaptureItem item = getCapture(captureId);
             if (item == null || item.amountMinor == null || item.amountMinor<=0 || item.currency == null ||
@@ -1384,7 +1377,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             if (writable.update("capture_inbox",done,"id=? AND status='PENDING'",
                     new String[]{String.valueOf(captureId)})!=1)
                 throw new IllegalStateException("تم استيراد الرسالة في عملية أخرى؛ لم تُحفظ عملية مكررة");
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
             return txId;
         } finally {
             writable.endTransaction();
@@ -1397,6 +1390,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable = getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تحويل بين الحسابات");
             if (!isCapturePending(captureId)) return -1;
             Models.CaptureItem item = getCapture(captureId);
             if (item == null || item.amountMinor == null || item.amountMinor<=0 || item.currency == null) return -1;
@@ -1406,7 +1400,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             if (writable.update("capture_inbox",done,"id=? AND status='PENDING'",
                     new String[]{String.valueOf(captureId)})!=1)
                 throw new IllegalStateException("تم استيراد الحوالة في عملية أخرى؛ لم يُحفظ تكرار");
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
             return txId;
         } finally {
             writable.endTransaction();
@@ -1449,6 +1443,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public long linkCapturedTransfer(long captureId,long sourceId,long destinationId,long existingId) {
         SQLiteDatabase writable=getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"ربط طرفي الحوالة");
             boolean eligible=false;
             for(Models.Transaction tx:transferLinkCandidates(captureId,sourceId,destinationId))
                 if(tx.id==existingId)eligible=true;
@@ -1475,7 +1470,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             ContentValues done=new ContentValues();done.put("status","IMPORTED");done.put("transaction_id",existingId);
             if(writable.update("capture_inbox",done,"id=? AND status='PENDING'",new String[]{String.valueOf(captureId)})!=1)
                 throw new IllegalStateException("الرسالة لم تعد معلقة");
-            writable.setTransactionSuccessful();return existingId;
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();return existingId;
         } finally {
             writable.endTransaction();BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);
         }
@@ -1510,6 +1505,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public void linkLateTransferCapture(long captureId,long transactionId) {
         SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"ربط رسالة بحوالة مسجلة");
             boolean eligible=false;
             for(Models.Transaction tx:existingTransferCandidates(captureId))if(tx.id==transactionId)eligible=true;
             if(!eligible)throw new IllegalArgumentException("التحويل لم يعد صالحاً للربط");
@@ -1526,7 +1522,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             audit.put("action","LINK_CAPTURE");audit.put("current","capture_id="+captureId);
             audit.put("created_at",System.currentTimeMillis());
             writable.insertOrThrow("change_history",null,audit);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally {writable.endTransaction();}
     }
 
@@ -1607,6 +1603,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"إعادة تصنيف دين");
             String oldType, source, special;
             long oldAccount;
             Long destination, fxAmount;
@@ -1651,7 +1648,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                     new String[]{String.valueOf(transactionId)})!=1)
                 throw new IllegalStateException("تعذّر تحويل التصنيف؛ لم يُغيّر الرصيد");
             for(Long debtId:affectedDebts)recomputeDebt(writable,debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         }finally{
             writable.endTransaction();
             BalanceWidgetProvider.updateAll(appContext);
@@ -1665,6 +1662,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable = getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل تصنيف أو تحويل");
             // The generic category/type editor cannot safely reverse multi-currency
             // exchange or debt ledger transactions. Route these to
             // their dedicated flows; never silently orphan the related records.
@@ -1792,7 +1790,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 applyBalanceEffect(writable, newType, amount, sourceId, destinationId);
             }
             for (Long debtId : affectedDebts) recomputeDebt(writable, debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally {
             writable.endTransaction();
             BalanceWidgetProvider.updateAll(appContext);
@@ -1862,9 +1860,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         validateDebtDirection(direction); requireDebtPerson(personId);
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تسجيل أصل دين");
             long debtId = findOrCreateOpenDebt(writable, personId, direction, currency, note, System.currentTimeMillis());
             insertDebtMovement(writable, debtId, null, "OPEN", amountMinor, System.currentTimeMillis(), note);
-            recomputeDebt(writable, debtId); writable.setTransactionSuccessful(); return debtId;
+            recomputeDebt(writable, debtId); UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful(); return debtId;
         } finally { writable.endTransaction(); }
     }
 
@@ -1957,10 +1956,11 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public void markDebtPaid(long debtId) {
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"سداد كامل للدين");
             long remaining = debtRemaining(writable, debtId);
             if (remaining <= 0) throw new IllegalArgumentException("الدين مسدد بالفعل");
             insertDebtMovement(writable, debtId, null, "MANUAL_PAYMENT", remaining, System.currentTimeMillis(), "تم السداد يدويًا");
-            recomputeDebt(writable, debtId); writable.setTransactionSuccessful();
+            recomputeDebt(writable, debtId); UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
     }
 
@@ -1968,12 +1968,13 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         if (amountMinor <= 0) throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"سداد يدوي للدين");
             long remaining = debtRemaining(writable, debtId);
             if (remaining <= 0) throw new IllegalArgumentException("الدين مسدد بالفعل");
             if (amountMinor > remaining) throw new IllegalArgumentException("المبلغ أكبر من المتبقي");
             insertDebtMovement(writable, debtId, null, "MANUAL_PAYMENT", amountMinor,
                     System.currentTimeMillis(), note == null || note.trim().isEmpty() ? "سداد جزئي يدوي" : note);
-            recomputeDebt(writable, debtId); writable.setTransactionSuccessful();
+            recomputeDebt(writable, debtId); UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
     }
 
@@ -1981,6 +1982,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         if (amountMinor <= 0) throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل حركة دين");
             long debtId; String kind;
             try (Cursor c = writable.rawQuery("SELECT debt_id,kind,transaction_id FROM debt_movements WHERE id=?",
                     new String[]{String.valueOf(movementId)})) {
@@ -1991,13 +1993,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             if (!"OPEN".equals(kind) && !"MANUAL_PAYMENT".equals(kind)) throw new IllegalArgumentException("حركة الدين غير موجودة");
             ContentValues values = new ContentValues(); values.put("amount_minor", amountMinor); values.put("note", note == null ? "" : note.trim());
             writable.update("debt_movements", values, "id=?", new String[]{String.valueOf(movementId)});
-            ensureDebtTotalsValid(writable, debtId); recomputeDebt(writable, debtId); writable.setTransactionSuccessful();
+            ensureDebtTotalsValid(writable, debtId); recomputeDebt(writable, debtId); UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
     }
 
     public void deleteManualDebtMovement(long movementId) {
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"حذف حركة دين");
             long debtId;
             try (Cursor c = writable.rawQuery("SELECT debt_id,transaction_id FROM debt_movements WHERE id=?",
                     new String[]{String.valueOf(movementId)})) {
@@ -2008,7 +2011,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             if(writable.delete("debt_movements", "id=? AND transaction_id IS NULL",
                     new String[]{String.valueOf(movementId)})!=1)
                 throw new IllegalStateException("تعذّر حذف حركة الدين؛ لم يتغير السجل");
-            ensureDebtTotalsValid(writable, debtId); recomputeDebt(writable, debtId); writable.setTransactionSuccessful();
+            ensureDebtTotalsValid(writable, debtId); recomputeDebt(writable, debtId); UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
     }
 
@@ -2018,6 +2021,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"حذف دين");
         try(Cursor exists=writable.rawQuery("SELECT 1 FROM debts WHERE id=?",
                 new String[]{String.valueOf(debtId)})) {
             if(!exists.moveToFirst())throw new IllegalArgumentException("سجل الدين غير موجود أو حُذف مسبقًا");
@@ -2055,7 +2059,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             writable.delete("debt_movements", "debt_id=?", new String[]{String.valueOf(debtId)});
             if(writable.delete("debts", "id=?", new String[]{String.valueOf(debtId)})!=1)
                 throw new IllegalStateException("تعذّر حذف سجل الدين");
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally {
             writable.endTransaction(); BalanceWidgetProvider.updateAll(appContext); BudgetAlertManager.checkAll(appContext);
         }
@@ -2075,6 +2079,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         validateDebtDirection(direction); requireDebtPerson(personId);
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تصنيف عملية كدين");
             String type; long amount; long sourceId; Long destinationId; String currency; boolean affectsBalance; boolean baseAffects; long createdAt; String note;
             try (Cursor c = writable.rawQuery("SELECT type,amount_minor,account_id,destination_account_id,currency,affects_balance,base_affects_balance,created_at,note FROM transactions WHERE id=?",
                     new String[]{String.valueOf(transactionId)})) {
@@ -2109,7 +2114,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 insertDebtMovement(writable, debtId, transactionId, "OPEN", amount, createdAt, note); recomputeDebt(writable, debtId);
             } else allocatePayment(writable, personId, direction, currency, transactionId, amount, createdAt, note);
             for (Long debtId : oldDebts) recomputeDebt(writable, debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally {
             writable.endTransaction(); BalanceWidgetProvider.updateAll(appContext); BudgetAlertManager.checkAll(appContext);
         }
@@ -2120,6 +2125,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         validateDebtDirection(direction); requireDebtPerson(personId);
         SQLiteDatabase writable = getWritableDatabase(); writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل حركة دين مرتبطة بحساب");
             String type, special, currency, note; long oldAmount, sourceId, createdAt; boolean affects, baseAffects;
             try (Cursor c = writable.rawQuery("SELECT type,special_kind,currency,amount_minor,account_id,created_at,note,affects_balance,base_affects_balance FROM transactions WHERE id=?",
                     new String[]{String.valueOf(transactionId)})) {
@@ -2147,7 +2153,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 insertDebtMovement(writable,debtId,transactionId,"OPEN",amountMinor,createdAt,note); recomputeDebt(writable,debtId);
             } else allocatePayment(writable,personId,direction,currency,transactionId,amountMinor,createdAt,note);
             for (Long debtId : oldDebts) recomputeDebt(writable, debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); BalanceWidgetProvider.updateAll(appContext); BudgetAlertManager.checkAll(appContext); }
     }
 
@@ -2156,6 +2162,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public void undoDeletedSimpleTransaction(long auditId) {
         SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
         try {
+            if(UndoJournal.isMember(writable,auditId))throw new IllegalArgumentException("تراجع من بطاقة العملية المترابطة بدل هذا الحدث الجزئي");
             long transactionId,accountId,categoryId,amount,impact,createdAt;
             int affects,baseAffects,needsReview;
             String type,currency,note,rawText,source;
@@ -2272,6 +2279,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل عملية مالية");
             String type, oldNote;
             long oldAmount, accountId, categoryId;
             boolean affectsBalance;
@@ -2290,7 +2298,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 throw new IllegalStateException("تغيرت العملية بعد فتحها؛ افتحها من جديد قبل تعديلها");
             // Do not create a fake EDIT audit record or wake widgets for a no-op.
             if(oldAmount==newAmountMinor && oldNote.equals(cleanNote)) {
-                writable.setTransactionSuccessful();
+                UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
                 return;
             }
             long oldPosted=postedBalanceImpact(writable,transactionId);
@@ -2305,7 +2313,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 throw new IllegalStateException("تعذّر حفظ تعديل العملية");
             // Audited by the existing transaction_update trigger; account + row
             // changes commit atomically and roll back together on any error.
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
         BalanceWidgetProvider.updateAll(appContext);
     }
@@ -2314,6 +2322,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable = getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"حذف عملية مالية");
             String type; long amount; long sourceId; Long destinationId; boolean affectsBalance;
             boolean baseAffects; Long categoryId;String currency,note,rawText,source;int needsReview;long createdAt;
             boolean hasSpecialMetadata;boolean canUndo;
@@ -2378,7 +2387,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 writable.insertOrThrow("deleted_transaction_snapshots",null,snap);
             }
             for (Long debtId : affectedDebts) recomputeDebt(writable, debtId);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally {
             writable.endTransaction();
             BalanceWidgetProvider.updateAll(appContext);
