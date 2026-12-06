@@ -1,0 +1,124 @@
+package app.wensarafet.tracker;
+
+import static org.junit.Assert.*;
+import android.content.Context;
+import android.database.Cursor;
+import android.database.sqlite.SQLiteDatabase;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.widget.TextView;
+import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.platform.app.InstrumentationRegistry;
+import org.junit.*;
+import org.junit.runner.RunWith;
+import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+@RunWith(AndroidJUnit4.class)
+public class Wen228InstrumentedTest {
+    private Context ctx;
+    private FinanceDbHelper db;
+    private long bank,wallet,serial;
+    @Before public void setup(){
+        ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+        assertEquals("app.wensarafet.tracker.recovered.debug",ctx.getPackageName());
+        ctx.deleteDatabase("wen_sarafet.db");
+        db=new FinanceDbHelper(ctx);
+        SQLiteDatabase sql=db.getWritableDatabase();
+        bank=scalar("SELECT id FROM accounts WHERE name='بنك فلسطين' AND currency='ILS'");
+        wallet=scalar("SELECT id FROM accounts WHERE name='Jawwal Pay' AND currency='ILS'");
+        assertTrue(bank>0&&wallet>0&&bank!=wallet);
+        sql.execSQL("UPDATE accounts SET balance_minor=10000 WHERE id="+bank);
+        sql.execSQL("UPDATE accounts SET balance_minor=2000 WHERE id="+wallet);
+    }
+    @After public void cleanup(){if(db!=null)db.close();if(ctx!=null&&ctx.getPackageName().endsWith(".debug"))ctx.deleteDatabase("wen_sarafet.db");}
+    private long scalar(String sql){
+        try(Cursor c=db.getReadableDatabase().rawQuery(sql,null)){assertTrue(c.moveToFirst());return c.getLong(0);}
+    }
+    private long capture(String provider,String kind,long balance){
+        TransactionParser.Result parsed=new TransactionParser.Result();
+        parsed.amountMinor=1000L;parsed.balanceMinor=balance;parsed.currency="ILS";parsed.type=kind;parsed.confidence=100;parsed.counterparty="synthetic";
+        long seq=++serial;
+        long id=db.insertCapture(provider,"SMS","synthetic","synthetic receipt "+seq,parsed,"test-"+seq,System.currentTimeMillis()+seq);
+        assertTrue(id>0);return id;
+    }
+    private void balances(long b,long w){assertEquals(b,db.getAccount(bank).balanceMinor);assertEquals(w,db.getAccount(wallet).balanceMinor);}
+    private long group(){return scalar("SELECT MAX(audit_id) FROM undo_groups");}
+    private void linked(long tx){assertEquals(2,scalar("SELECT COUNT(*) FROM capture_inbox WHERE transaction_id="+tx+" AND status='IMPORTED'"));assertEquals(1,scalar("SELECT COUNT(*) FROM transactions WHERE type='TRANSFER'"));balances(9000,3000);}
+    @Test public void debitFirstAndUndoRedo(){
+        long a=capture("BOP","EXPENSE",9000),tx=db.importCapture(a,"EXPENSE");
+        assertTrue(tx>0);balances(9000,2000);
+        long b=capture("JAWAL","TRANSFER",3000);
+        assertEquals(tx,db.transferLinkCandidates(b,bank,wallet).get(0).id);
+        assertEquals(tx,db.linkCapturedTransfer(b,bank,wallet,tx));linked(tx);
+        long g=group();db.replayAuditGroup(g,false);
+        balances(9000,2000);assertEquals(1,scalar("SELECT COUNT(*) FROM transactions WHERE type='EXPENSE'"));
+        assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE id="+b+" AND status='PENDING'"));
+        db.replayAuditGroup(g,true);linked(tx);
+        try{db.linkCapturedTransfer(b,bank,wallet,tx);fail("Duplicate link accepted");}catch(IllegalArgumentException expected){}
+        linked(tx);
+    }
+    @Test public void creditFirst(){
+        long a=capture("JAWAL","INCOME",3000),tx=db.importCapture(a,"INCOME");
+        balances(10000,3000);
+        long b=capture("BOP","EXPENSE",9000);
+        assertEquals(tx,db.transferLinkCandidates(b,bank,wallet).get(0).id);
+        linked(db.linkCapturedTransfer(b,bank,wallet,tx));
+    }
+    @Test public void bothAlreadyPosted(){
+        long a=db.importCapture(capture("BOP","EXPENSE",9000),"EXPENSE");
+        long b=db.importCapture(capture("JAWAL","INCOME",3000),"INCOME");
+        balances(9000,3000);
+        assertEquals(b,db.postedTransferCandidates(a,bank,wallet).get(0).id);
+        linked(db.linkPostedTransfer(a,bank,wallet,b));
+        long g=group();db.replayAuditGroup(g,false);
+        balances(9000,3000);assertEquals(2,scalar("SELECT COUNT(*) FROM transactions"));
+        db.replayAuditGroup(g,true);linked(a);
+    }
+    @Test public void lateBankReceipt(){
+        long a=capture("JAWAL","TRANSFER",3000);
+        long tx=db.importCaptureTransfer(a,bank,wallet);balances(9000,3000);
+        long b=capture("BOP","EXPENSE",9000);
+        assertEquals(tx,db.existingTransferCandidates(b).get(0).id);
+        db.linkLateTransferCapture(b,tx);linked(tx);
+    }
+    @Test public void debtClassificationPreservesSignedPosting(){
+        db.getWritableDatabase().execSQL("UPDATE accounts SET balance_minor=5000 WHERE id="+bank);
+        long tx=db.importCapture(capture("BOP","EXPENSE",7000),"EXPENSE");
+        assertEquals(-2000,scalar("SELECT balance_impact_minor FROM transactions WHERE id="+tx));
+        long p=db.addDebtPerson("Synthetic debt");
+        db.reclassifyTransactionAsDebt(tx,FinanceRules.SPECIAL_DEBT,p,FinanceRules.DEBT_RECEIVABLE);
+        balances(7000,2000);assertEquals(-2000,scalar("SELECT balance_impact_minor FROM transactions WHERE id="+tx));
+        assertEquals(1,scalar("SELECT COUNT(*) FROM debt_movements WHERE transaction_id="+tx));
+        long g=group();db.replayAuditGroup(g,false);balances(7000,2000);
+        assertEquals(0,scalar("SELECT COUNT(*) FROM debt_movements WHERE transaction_id="+tx));
+        db.replayAuditGroup(g,true);balances(7000,2000);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM debt_movements WHERE transaction_id="+tx));
+    }
+    @Test public void staleUndoRejected(){
+        db.importCapture(capture("BOP","EXPENSE",9000),"EXPENSE");long g=group();
+        db.importCapture(capture("BOP","EXPENSE",8000),"EXPENSE");
+        try{db.replayAuditGroup(g,false);fail("Stale undo allowed");}catch(RuntimeException expected){}
+        balances(8000,2000);
+    }
+    @Test public void migrationRetainsData(){
+        long tx=db.importCapture(capture("BOP","EXPENSE",9000),"EXPENSE");
+        SQLiteDatabase sql=db.getWritableDatabase();
+        ArrayList<String> names=new ArrayList<>();
+        try(Cursor c=sql.rawQuery("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'wen_journal_%'",null)){while(c.moveToNext())names.add(c.getString(0));}
+        for(String name:names)sql.execSQL("DROP TRIGGER "+name);
+        sql.execSQL("DROP TABLE undo_context");sql.execSQL("DROP TABLE undo_ranges");sql.execSQL("DROP TABLE undo_rows");sql.execSQL("DROP TABLE undo_groups");
+        sql.setVersion(15);db.close();db=new FinanceDbHelper(ctx);
+        assertEquals(16,db.getWritableDatabase().getVersion());balances(9000,2000);
+        assertEquals(1000,scalar("SELECT balance_impact_minor FROM transactions WHERE id="+tx));
+        assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE transaction_id="+tx));
+    }
+    @Test public void ripplePreservesOriginalClickAndBackground(){
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            TextView view=new TextView(ctx);ColorDrawable bg=new ColorDrawable(0xffcccccc);
+            view.setBackground(bg);AtomicInteger clicks=new AtomicInteger();view.setOnClickListener(v->clicks.incrementAndGet());
+            WenTouchRipple.bindTree(view);assertTrue(view.getForeground() instanceof RippleDrawable);
+            assertSame(bg,view.getBackground());view.performClick();assertEquals(1,clicks.get());
+        });
+    }
+}
