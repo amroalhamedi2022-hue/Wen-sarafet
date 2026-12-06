@@ -744,6 +744,9 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
 
     public long addCustomAccount(String name, String currency) {
         SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try{
+        long group=UndoJournal.begin(db,"إضافة حساب");
         int position = 100;
         try (Cursor c = db.rawQuery("SELECT COALESCE(MAX(position),0)+1 FROM accounts", null)) {
             if (c.moveToFirst()) position = c.getInt(0);
@@ -751,7 +754,9 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         ContentValues cv = new ContentValues();
         cv.put("name", name.trim()); cv.put("currency", currency); cv.put("balance_minor", 0);
         cv.put("built_in", 0); cv.put("position", position); cv.put("active", 1);
-        return db.insertOrThrow("accounts", null, cv);
+        long id=db.insertOrThrow("accounts",null,cv);
+        UndoJournal.finish(db,group);db.setTransactionSuccessful();return id;
+        }finally{db.endTransaction();}
     }
 
     public List<Models.SplitDetail> getSplitDetails(long transactionId) {
@@ -1048,6 +1053,8 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
 
     public boolean removeAccount(long accountId) {
         SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();try{
+        long group=UndoJournal.begin(db,"إزالة حساب");
         Models.Account account = getAccount(accountId);
         if (account == null) throw new IllegalArgumentException("الحساب غير موجود");
         if (account.balanceMinor != 0) throw new IllegalArgumentException("يجب أن يكون رصيد الحساب صفرًا قبل حذفه");
@@ -1057,13 +1064,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         }
         if (references == 0) {
             db.delete("accounts", "id=?", new String[]{String.valueOf(accountId)});
-            BalanceWidgetProvider.updateAll(appContext);
+            UndoJournal.finish(db,group);db.setTransactionSuccessful();
             return false;
         }
         ContentValues cv = new ContentValues(); cv.put("active", 0);
         db.update("accounts", cv, "id=?", new String[]{String.valueOf(accountId)});
-        BalanceWidgetProvider.updateAll(appContext);
+        UndoJournal.finish(db,group);db.setTransactionSuccessful();
         return true;
+        }finally{db.endTransaction();BalanceWidgetProvider.updateAll(appContext);}
     }
 
     public long addTransaction(String type, long amountMinor, String currency, long accountId,
@@ -1941,16 +1949,20 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ");
         if (clean.length() < 2) throw new IllegalArgumentException("اكتب اسم الشخص");
         SQLiteDatabase writable = getWritableDatabase();
+        writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"إضافة شخص");
         try (Cursor c = writable.rawQuery("SELECT id FROM debt_people WHERE name=?", new String[]{clean})) {
             if (c.moveToFirst()) {
                 ContentValues active = new ContentValues(); active.put("active", 1);
                 writable.update("debt_people", active, "id=?", new String[]{String.valueOf(c.getLong(0))});
-                return c.getLong(0);
+                long id=c.getLong(0);UndoJournal.finish(writable,group);writable.setTransactionSuccessful();return id;
             }
         }
         ContentValues values = new ContentValues(); values.put("name", clean); values.put("active", 1);
         values.put("created_at", System.currentTimeMillis());
-        return writable.insertOrThrow("debt_people", null, values);
+        long id=writable.insertOrThrow("debt_people",null,values);
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();return id;
+        }finally{writable.endTransaction();}
     }
 
     public List<Models.DebtPerson> getDebtPeople() {
@@ -1981,17 +1993,26 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public void renameDebtPerson(long personId, String name) {
         String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ");
         if (clean.length() < 2) throw new IllegalArgumentException("اكتب اسم الشخص");
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"تعديل اسم شخص");
         ContentValues values = new ContentValues(); values.put("name", clean);
-        if (getWritableDatabase().update("debt_people", values, "id=? AND active=1",
+        if (writable.update("debt_people", values, "id=? AND active=1",
                 new String[]{String.valueOf(personId)}) != 1) throw new IllegalArgumentException("الشخص غير موجود");
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     public void removeDebtPerson(long personId) {
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"إزالة شخص");
         long references = 0;
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM debts WHERE person_id=?",
+        try (Cursor c = writable.rawQuery("SELECT COUNT(*) FROM debts WHERE person_id=?",
                 new String[]{String.valueOf(personId)})) { if (c.moveToFirst()) references = c.getLong(0); }
         if (references > 0) throw new IllegalArgumentException("لا يمكن حذف شخص له سجل ديون؛ يمكنك تعديل اسمه");
-        getWritableDatabase().delete("debt_people", "id=?", new String[]{String.valueOf(personId)});
+        if(writable.delete("debt_people", "id=?", new String[]{String.valueOf(personId)})!=1)
+            throw new IllegalArgumentException("الشخص غير موجود");
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     public long createManualDebt(long personId, String direction, String currency, long amountMinor, String note) {
