@@ -233,7 +233,19 @@ final class UndoJournal {
             if(r.table.name.equals("accounts")){
                 String a=before==null?"غير موجود":Money.format(before.getAsLong("balance_minor"),currency);
                 String b=after==null?"غير موجود":Money.format(after.getAsLong("balance_minor"),currency);
-                if(!a.equals(b))result.add("رصيد "+available.getAsString("name")+": "+a+" ← "+b);
+                if(!a.equals(b))result.add("رصيد "+available.getAsString("name")+": قبل "+a+" • بعد "+b);
+                if(!Objects.equals(displayValue(before,"position"),displayValue(after,"position")))
+                    result.add("ترتيب "+available.getAsString("name")+": قبل "+displayValue(before,"position")+" • بعد "+displayValue(after,"position"));
+                if(!Objects.equals(displayValue(before,"active"),displayValue(after,"active")))
+                    result.add("حالة الحساب: قبل "+activeLabel(before,"active")+" • بعد "+activeLabel(after,"active"));
+            }else if(r.table.name.equals("categories")){
+                result.add("التصنيف: قبل "+displayValue(before,"name")+" • بعد "+displayValue(after,"name"));
+                if(!Objects.equals(displayValue(before,"emoji"),displayValue(after,"emoji")))
+                    result.add("الرمز: قبل "+displayValue(before,"emoji")+" • بعد "+displayValue(after,"emoji"));
+                if(!Objects.equals(displayValue(before,"archived"),displayValue(after,"archived")))
+                    result.add("الأرشفة: قبل "+activeLabel(before,"archived")+" • بعد "+activeLabel(after,"archived"));
+            }else if(r.table.name.equals("debt_people")){
+                result.add("الشخص: قبل "+displayValue(before,"name")+" • بعد "+displayValue(after,"name"));
             }else if(r.table.name.equals("transactions")){
                 String a=before==null?"غير موجود":movementType(before.getAsString("type"))+" "+Money.format(before.getAsLong("amount_minor"),currency);
                 String b=after==null?"غير موجود":movementType(after.getAsString("type"))+" "+Money.format(after.getAsLong("amount_minor"),currency);
@@ -247,17 +259,35 @@ final class UndoJournal {
                 }
             }else if(r.table.name.equals("debt_movements")){
                 result.add(movementType(available.getAsString("kind"))+" #"+r.id+": "+
-                        displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor")+" (وحدات العملة الصغرى)");
+                        "قبل "+debtAmount(db,before)+" • بعد "+debtAmount(db,after));
             }else if(r.table.name.equals("debts")){
                 result.add((before==null?"إنشاء":after==null?"حذف":"تعديل")+" سجل دين #"+r.id);
             }else if(r.table.name.equals("capture_inbox")){
-                result.add("رسالة "+available.getAsString("provider")+": "+displayValue(before,"status")+" ← "+displayValue(after,"status"));
+                result.add("رسالة "+available.getAsString("provider")+": قبل "+captureStatus(before)+" • بعد "+captureStatus(after));
             }else if(r.table.name.equals("transaction_splits")){
                 result.add("جزء عملية #"+r.id+": "+displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor"));
             }
         }
         if(result.isEmpty())result.add("تغيير موثّق في البيانات المرتبطة");
         return result;
+    }
+    private static String activeLabel(ContentValues v,String key){
+        return v==null?"غير موجود":v.getAsInteger(key)==1?"نعم":"لا";
+    }
+    private static String captureStatus(ContentValues v){
+        if(v==null)return "غير موجود";
+        String status=v.getAsString("status");
+        if("PENDING".equals(status))return "بانتظار المراجعة";
+        if("IMPORTED".equals(status))return "مسجلة";
+        if("IGNORED".equals(status))return "متجاهلة";
+        return status;
+    }
+    private static String debtAmount(SQLiteDatabase db,ContentValues v){
+        if(v==null)return "غير موجود";
+        try(Cursor c=db.rawQuery("SELECT currency FROM debts WHERE id=?",new String[]{v.getAsString("debt_id")})){
+            if(c.moveToFirst())return Money.format(v.getAsLong("amount_minor"),c.getString(0));
+        }
+        return java.math.BigDecimal.valueOf(v.getAsLong("amount_minor"),2).toPlainString()+" (العملة غير متاحة)";
     }
     private static String categoryName(SQLiteDatabase db,Long id){
         if(id==null)return "غير مصنف";
@@ -306,6 +336,22 @@ final class UndoJournal {
             if(r.table.name.equals("accounts")&&r.desired(redo)!=null)
                 NonNegativeBalanceRules.requireNonNegative(decode(r.table,r.desired(redo)).getAsLong("balance_minor"));
         }
+        // Deleting a referenced parent is allowed only if every reference is
+        // removed by the same replay. Check here, not only after mutation.
+        for(Row r:p.rows.values()){
+            if(!r.changed()||r.desired(redo)!=null)continue;
+            if(r.table.name.equals("categories")){
+                checkRemovableReferences(db,p.rows,table("transactions"),"category_id",r.id,redo);
+                checkRemovableReferences(db,p.rows,table("transaction_splits"),"category_id",r.id,redo);
+            }else if(r.table.name.equals("accounts")){
+                checkRemovableReferences(db,p.rows,table("transactions"),"account_id",r.id,redo);
+                checkRemovableReferences(db,p.rows,table("transactions"),"destination_account_id",r.id,redo);
+            }else if(r.table.name.equals("debt_people")){
+                checkRemovableReferences(db,p.rows,table("debts"),"person_id",r.id,redo);
+                checkRemovableReferences(db,p.rows,table("transactions"),"debt_person_id",r.id,redo);
+                checkRemovableReferences(db,p.rows,table("transaction_splits"),"debt_person_id",r.id,redo);
+            }
+        }
         Set<Long> txs=new LinkedHashSet<>(),debts=new LinkedHashSet<>();collectParents(p.rows,txs,debts);
         for(long id:txs){
             checkChildren(db,p.rows,table("transaction_splits"),"transaction_id",id,redo);
@@ -314,6 +360,17 @@ final class UndoJournal {
         }
         for(long id:debts)checkChildren(db,p.rows,table("debt_movements"),"debt_id",id,redo);
         return p;
+    }
+    private static void checkRemovableReferences(SQLiteDatabase db,Map<String,Row> rows,Table child,String column,long parent,boolean redo){
+        for(long id:childIds(db,child,column,parent)){
+            Row row=rows.get(key(child,id));
+            if(row==null)throw new IllegalArgumentException("توجد عملية أحدث تستخدم هذا السجل؛ تراجع عنها أولًا");
+            String desired=row.desired(redo);
+            if(desired!=null){
+                Long next=decode(child,desired).getAsLong(column);
+                if(next!=null&&next==parent)throw new IllegalArgumentException("توجد بيانات مرتبطة لا يمكن فصلها بأمان");
+            }
+        }
     }
     static void replay(SQLiteDatabase db,long auditId,boolean redo){
         db.beginTransaction();

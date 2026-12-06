@@ -411,7 +411,10 @@ public final class WenScreenVisualMotion {
                 if(!dragging){tracking=false;return false;}
                 float distance=(event.getX()-startX)*dragDirection;
                 int target=tab+dragDirection;
-                TextView destination=distance>=Math.min(Ui.dp(context,82),host.getWidth()*.18f)
+                long elapsed=Math.max(1L,event.getEventTime()-event.getDownTime());
+                boolean fling=elapsed<=350L&&distance>=Ui.dp(context,36)
+                        &&distance*1000f/elapsed>=Ui.dp(context,220);
+                TextView destination=(fling||distance>=Math.min(Ui.dp(context,82),host.getWidth()*.18f))
                         &&target>=HOME&&target<=LAST_TAB?originalTabs[target]:null;
                 if(destination!=null&&destination.isAttachedToWindow()){
                     committedProgress=previewPage!=null?swipeProgress:0f;

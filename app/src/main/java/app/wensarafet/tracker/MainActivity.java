@@ -3863,8 +3863,31 @@ public final class MainActivity extends Activity {
         LinearLayout body=Ui.column(this);
         body.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,32));
 
-        body.addView(Ui.text(this,"التغييرات الجديدة تُحفظ كوحدة مالية مترابطة يمكن التراجع عنها وإعادتها عندما تكون آمنة. الأحداث القديمة التي لا تحتوي على بيانات كافية تبقى للعرض فقط.",
-                12,Ui.MUTED,false),fieldWrapParams());
+        LinearLayout summary=Ui.column(this);
+        summary.setPadding(Ui.dp(this,14),Ui.dp(this,12),Ui.dp(this,14),Ui.dp(this,12));
+        summary.setBackground(Ui.glassListBackground(this,22));
+        summary.addView(Ui.text(this,"التراجع وإعادة التنفيذ",18,Ui.TEXT,true),fieldWrapParams());
+        summary.addView(Ui.text(this,"تراجع عن إجراء كامل بأرصدة وديون مترابطة، وليس عن صف منفرد.",12,Ui.MUTED,false),fieldWrapParams());
+        List<FinanceDbHelper.AuditEntry> available=db.recentAvailableAuditActions();
+        if(available.isEmpty()){
+            summary.addView(Ui.text(this,"لا توجد إجراءات حديثة آمنة للتراجع حاليًا. تستطيع مراجعة جميع الأحداث أدناه.",12,Ui.MUTED,false),fieldWrapParams());
+        }else for(FinanceDbHelper.AuditEntry action:available){
+            LinearLayout row=Ui.row(this);
+            row.addView(Ui.text(this,action.after,13,Ui.TEXT,true),new LinearLayout.LayoutParams(0,-2,1));
+            Button undo=miniButton(action.redoable?"إعادة التنفيذ":"تراجع");
+            undo.setOnClickListener(v->confirmAuditReplay(action,safePage,query,selectedTable));
+            row.addView(undo,new LinearLayout.LayoutParams(Ui.dp(this,110),Ui.dp(this,44)));
+            summary.addView(row,fieldWrapParams());
+        }
+        LinearLayout shortcuts=Ui.row(this);
+        Button grouped=miniButton("الإجراءات المترابطة");
+        grouped.setOnClickListener(v->showAuditHistory(0,"","undo_group"));
+        Button all=miniButton("السجل الكامل");
+        all.setOnClickListener(v->showAuditHistory(0,"",""));
+        shortcuts.addView(grouped,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        shortcuts.addView(all,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        summary.addView(shortcuts,fieldWrapParams());
+        body.addView(summary,fieldWrapParams());
 
         LinearLayout tools=Ui.row(this);
         Button search=actionButton(query.isEmpty()?"⌕ بحث في السجل":"⌕ "+query,false);
@@ -3891,6 +3914,19 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("إلغاء",null).show());
         tools.addView(filter,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
         body.addView(tools,fieldWrapParams());
+        LinearLayout dates=Ui.row(this);
+        Button date=miniButton("اختيار التاريخ");
+        date.setOnClickListener(v->{
+            Calendar today=Calendar.getInstance();
+            android.app.DatePickerDialog picker=new android.app.DatePickerDialog(this,(view,y,month,day)->
+                    showAuditHistory(0,String.format(Locale.US,"%04d-%02d-%02d",y,month+1,day),selectedTable),
+                    today.get(Calendar.YEAR),today.get(Calendar.MONTH),today.get(Calendar.DAY_OF_MONTH));
+            picker.getDatePicker().setMaxDate(System.currentTimeMillis());showRippleDialog(picker);
+        });
+        dates.addView(date,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        Button clear=miniButton("مسح الفلاتر");clear.setOnClickListener(v->showAuditHistory(0,"",""));
+        dates.addView(clear,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        body.addView(dates,fieldWrapParams());
         body.addView(Ui.text(this,total+" حدث • صفحة "+(safePage+1)+" من "+pageCount,
                 12,Ui.MUTED,false),fieldWrapParams());
 
@@ -3928,7 +3964,13 @@ public final class MainActivity extends Activity {
             body.addView(Ui.text(this,"لا توجد أحداث مطابقة للبحث أو الفلتر الحالي.",
                     14,Ui.MUTED,false),fieldWrapParams());
 
+        String previousDay="";
         for(FinanceDbHelper.AuditEntry entry:events) {
+            String day=new SimpleDateFormat("EEEE dd/MM/yyyy",new Locale("ar")).format(new Date(entry.createdAt));
+            if(!day.equals(previousDay)){
+                body.addView(Ui.text(this,day,13,Ui.MUTED,true),fieldWrapParams());
+                previousDay=day;
+            }
             String title="undo_group".equals(entry.table)?("GROUP_UNDO".equals(entry.action)?"تم التراجع: ":"GROUP_REDO".equals(entry.action)?"تمت إعادة التنفيذ: ":"")+entry.after:AuditPresentation.title(entry.action,entry.table,entry.before,entry.after);
             List<String> details=entry.grouped?db.auditGroupDetails(entry.id):AuditPresentation.details(entry.action,entry.before,entry.after,
                     accounts,categories,currencies,debtNames,debtCurrencies,personNames);
@@ -3936,8 +3978,16 @@ public final class MainActivity extends Activity {
             card.setPadding(Ui.dp(this,14),Ui.dp(this,9),Ui.dp(this,14),Ui.dp(this,9));
             card.setBackground(Ui.glassListBackground(this,18));
             card.setElevation(Ui.dp(this,1));
+            FinanceDbHelper.AuditEntry linkedAction=db.auditActionForEvent(entry.id);
+            LinearLayout header=Ui.row(this);
             TextView heading=Ui.text(this,title,15,Ui.TEXT,true);
-            card.addView(heading,fieldWrapParams());
+            header.addView(heading,new LinearLayout.LayoutParams(0,-2,1));
+            String status=linkedAction!=null?(linkedAction.blockedReason!=null?"مقيّد":linkedAction.redoable?"تم التراجع":"قابل للتراجع"):
+                    entry.undoable?"قابل للتراجع":entry.undone?"تم التراجع":"سجل سابق";
+            TextView state=Ui.text(this,status,11,linkedAction!=null&&linkedAction.blockedReason==null?Ui.INCOME:Ui.MUTED,true);
+            state.setPadding(Ui.dp(this,8),Ui.dp(this,4),Ui.dp(this,8),Ui.dp(this,4));
+            header.addView(state,new LinearLayout.LayoutParams(-2,-2));
+            card.addView(header,fieldWrapParams());
             String when=new SimpleDateFormat("dd/MM/yyyy  hh:mm a",new Locale("ar"))
                     .format(new Date(entry.createdAt));
             card.addView(Ui.text(this,when+"  •  حدث #"+entry.id+"  •  سجل #"+entry.recordId,
@@ -3974,23 +4024,16 @@ public final class MainActivity extends Activity {
             Button detailsButton=miniButton("التفاصيل");
             detailsButton.setOnClickListener(v->card.performClick());
             actions.addView(detailsButton,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
-            if(entry.grouped){
-                boolean redo=entry.redoable;
-                if(entry.blockedReason!=null){
-                    card.addView(Ui.text(this,entry.blockedReason,11,Ui.MUTED,false),fieldWrapParams());
-                }else if(entry.undoable||redo){
-                    Button undo=miniButton(redo?"إعادة التنفيذ":"تراجع");
-                    undo.setOnClickListener(v->new AlertDialog.Builder(this)
-                            .setTitle(redo?"إعادة تنفيذ هذا التغيير؟":"التراجع عن هذا التغيير؟")
-                            .setMessage("ستُطبق العملية كوحدة مالية واحدة، بعد التحقق من جميع البيانات والحسابات والديون المرتبطة بها.")
-                            .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
-                                try{db.replayAuditGroup(entry.id,redo);
-                                    Toast.makeText(this,redo?"تمت إعادة التنفيذ":"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
-                                    showAuditHistory(safePage,query,selectedTable);
-                                }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
-                            }).show());
-                    actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
-                }
+            if(linkedAction!=null){
+                Button replay=miniButton(linkedAction.redoable?"إعادة التنفيذ":"تراجع");
+                // Show the action even when blocked; pressing it explains the
+                // exact reason or opens the complete transaction confirmation.
+                replay.setOnClickListener(v->confirmAuditReplay(linkedAction,safePage,query,selectedTable));
+                actions.addView(replay,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+                if(linkedAction.blockedReason!=null)
+                    card.addView(Ui.text(this,linkedAction.blockedReason,11,Ui.MUTED,false),fieldWrapParams());
+                else if(!entry.grouped)
+                    card.addView(Ui.text(this,"التراجع يشمل الإجراء المالي الكامل المرتبط بهذا الحدث.",11,Ui.MUTED,false),fieldWrapParams());
             }else if(entry.undoable && "transactions".equals(entry.table)) {
                 boolean deleted="DELETE".equals(entry.action);
                 Button undo=miniButton(deleted?"استرجاع":"تراجع");
@@ -4008,10 +4051,14 @@ public final class MainActivity extends Activity {
                     }).show());
                 actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
             }else{
-                card.addView(Ui.text(this,entry.partOfGroup?"جزء من إجراء مالي مترابط؛ استخدم بطاقة الإجراء للتراجع أو إعادة التنفيذ.":
-                        entry.undone?"تم التراجع عن هذا الحدث":
-                        "التراجع غير متاح لهذا الحدث: قد تكون البيانات غير مكتملة أو توجد حركات مرتبطة أو تغييرات أحدث.",
-                        11,Ui.MUTED,false),fieldWrapParams());
+                String reason=entry.undone?"تم التراجع عن هذا الحدث سابقًا.":
+                        "هذا الحدث السابق لا يحتوي على نسخة استعادة آمنة مكتملة، أو تغيّرت بياناته بعد تسجيله.";
+                card.addView(Ui.text(this,reason,11,Ui.MUTED,false),fieldWrapParams());
+                Button unavailable=miniButton("لماذا لا يمكن التراجع؟");
+                unavailable.setOnClickListener(v->showRippleDialog(new AlertDialog.Builder(this)
+                        .setTitle("التراجع غير متاح").setMessage(reason)
+                        .setPositiveButton("إغلاق",null)));
+                actions.addView(unavailable,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
             }
             if("transactions".equals(entry.table)&&db.getTransactionById(entry.recordId)!=null){
                 Button open=miniButton("فتح العملية");
@@ -4041,6 +4088,32 @@ public final class MainActivity extends Activity {
         page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         setContentView(page);
         Ui.animateScreen(page);
+    }
+
+    private void confirmAuditReplay(FinanceDbHelper.AuditEntry action,int page,String query,String filter){
+        FinanceDbHelper.AuditEntry current=db.auditActionForEvent(action.id);
+        if(current==null||current.blockedReason!=null){
+            showRippleDialog(new AlertDialog.Builder(this).setTitle("التراجع غير متاح الآن")
+                    .setMessage(current==null?"بيانات الاستعادة غير متاحة.":current.blockedReason)
+                    .setPositiveButton("إغلاق",null));return;
+        }
+        boolean redo=current.redoable;
+        ScrollView scroll=new ScrollView(this);
+        LinearLayout content=Ui.column(this);
+        content.setPadding(Ui.dp(this,16),Ui.dp(this,8),Ui.dp(this,16),Ui.dp(this,16));
+        content.addView(Ui.text(this,current.after,17,Ui.TEXT,true),fieldWrapParams());
+        content.addView(Ui.text(this,"سيتم تطبيق الإجراء كاملًا. راجع الحسابات والعمليات المرتبطة قبل التأكيد.",13,Ui.MUTED,false),fieldWrapParams());
+        for(String line:db.auditGroupDetails(current.id))content.addView(Ui.text(this,line,14,Ui.TEXT,false),fieldWrapParams());
+        scroll.addView(content);
+        showRippleDialog(new AlertDialog.Builder(this).setTitle(redo?"إعادة تنفيذ الإجراء":"التراجع عن الإجراء")
+                .setView(scroll).setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
+                    try{
+                        db.replayAuditGroup(current.id,redo);
+                        Toast.makeText(this,redo?"تمت إعادة التنفيذ":"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
+                        showAuditHistory(page,query,filter);
+                    }catch(Exception error){showRippleDialog(new AlertDialog.Builder(this)
+                            .setTitle("لم يتغير أي رصيد").setMessage(error.getMessage()).setPositiveButton("إغلاق",null));}
+                }));
     }
 
     private void showCategoryManagement(){

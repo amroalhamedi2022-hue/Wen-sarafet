@@ -50,10 +50,16 @@ final class WenTouchRipple {
         }
     }
     static void bind(View view){
-        if(view==null||(!view.isClickable()&&!view.isLongClickable())||view instanceof EditText
-                ||view.getForeground()!=null||view.getBackground() instanceof RippleDrawable)return;
+        if(view==null||(!view.isClickable()&&!view.isLongClickable())||view instanceof EditText)return;
+        Drawable old=view.getForeground();
+        if(old instanceof RippleDrawable||old instanceof RippleLayer||view.getBackground() instanceof RippleDrawable)return;
         int tint=Ui.DARK?0x42FFFFFF:0x26000000;
-        view.setForeground(new RippleDrawable(ColorStateList.valueOf(tint),null,new Mask(view)));
+        RippleDrawable ripple=new RippleDrawable(ColorStateList.valueOf(tint),null,new Mask(view));
+        // Preserve optical crown, custom icons, and existing foreground effects.
+        view.setForeground(old==null?ripple:new RippleLayer(old,ripple));
+    }
+    private static final class RippleLayer extends android.graphics.drawable.LayerDrawable{
+        RippleLayer(Drawable existing,Drawable ripple){super(new Drawable[]{existing,ripple});setPaddingMode(PADDING_MODE_STACK);}
     }
     private static final class Mask extends Drawable {
         private final View view;
@@ -67,10 +73,11 @@ final class WenTouchRipple {
             area.set(bounds);
             float radius=Math.min(Ui.dp(view.getContext(),16),Math.min(bounds.width(),bounds.height())*.5f);
             Drawable background=view.getBackground();
-            if(background!=null){
+            if(background!=null||view.getOutlineProvider()!=null){
                 outline.setEmpty();
                 try{
-                    background.getOutline(outline);
+                    if(view.getOutlineProvider()!=null)view.getOutlineProvider().getOutline(view,outline);
+                    if(outline.isEmpty()&&background!=null)background.getOutline(outline);
                     if(outline.getRect(rect)&&!rect.isEmpty()){
                         area.set(rect);float r=outline.getRadius();
                         if(r>=0)radius=r;

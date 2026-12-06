@@ -274,9 +274,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         String pattern="%"+term+"%";
         String sql="SELECT COUNT(*) FROM change_history h WHERE (?='' OR h.table_name=?) " +
                 "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
-                "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?)";
+                "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ? "+
+                "OR strftime('%Y-%m-%d',h.created_at/1000,'unixepoch','localtime') LIKE ?)";
         try(Cursor c=getReadableDatabase().rawQuery(sql,
-                new String[]{table,table,term,pattern,pattern,pattern,pattern})) {
+                new String[]{table,table,term,pattern,pattern,pattern,pattern,pattern})) {
             return c.moveToFirst()?c.getInt(0):0;
         }
     }
@@ -310,9 +311,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "EXISTS(SELECT 1 FROM undo_ranges ur WHERE h.id BETWEEN ur.first_id AND ur.last_id) " +
                 "FROM change_history h WHERE (?='' OR h.table_name=?) " +
                  "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
-                 "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?) " +
+                 "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ? "+
+                "OR strftime('%Y-%m-%d',h.created_at/1000,'unixepoch','localtime') LIKE ?) " +
                  "ORDER BY h.id DESC LIMIT ? OFFSET ?",new String[]{table,table,term,
-                         pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
+                         pattern,pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
             while(c.moveToNext()) {
                 AuditEntry a=new AuditEntry();a.id=c.getLong(0);a.table=c.getString(1);a.recordId=c.getLong(2);
                 a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;a.undone=c.getInt(8)==1;
@@ -323,6 +325,37 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         }
         for(AuditEntry a:result)if(a.grouped&&(a.undoable||a.redoable))
             a.blockedReason=UndoJournal.preview(getReadableDatabase(),a.id,a.redoable);
+        return result;
+    }
+
+    /** Resolve a child history event to its complete reversible financial action.
+     * Never replay a single row from a multi-row journal operation. */
+    public AuditEntry auditActionForEvent(long auditId){
+        AuditEntry a=new AuditEntry();
+        try(Cursor c=getReadableDatabase().rawQuery(
+                "SELECT h.id,h.table_name,h.record_id,h.action,h.previous,h.current,h.created_at,g.applied "+
+                "FROM undo_groups g JOIN change_history h ON h.id=g.audit_id "+
+                "WHERE g.audit_id=? OR g.id IN (SELECT group_id FROM undo_ranges WHERE ? BETWEEN first_id AND last_id) "+
+                "OR g.id IN (SELECT record_id FROM change_history WHERE id=? AND table_name='undo_group') "+
+                "ORDER BY g.id DESC LIMIT 1",new String[]{String.valueOf(auditId),String.valueOf(auditId),String.valueOf(auditId)})){
+            if(!c.moveToFirst())return null;
+            a.id=c.getLong(0);a.table=c.getString(1);a.recordId=c.getLong(2);
+            a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);
+            a.grouped=true;a.undoable=c.getInt(7)==1;a.redoable=!a.undoable;a.undone=a.redoable;
+        }
+        a.blockedReason=UndoJournal.preview(getReadableDatabase(),a.id,a.redoable);
+        return a;
+    }
+
+    public List<AuditEntry> recentAvailableAuditActions(){
+        List<AuditEntry> result=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery(
+                "SELECT audit_id FROM undo_groups WHERE audit_id IS NOT NULL ORDER BY audit_id DESC LIMIT 80",null)){
+            while(c.moveToNext()&&result.size()<3){
+                AuditEntry action=auditActionForEvent(c.getLong(0));
+                if(action!=null&&action.blockedReason==null)result.add(action);
+            }
+        }
         return result;
     }
 
@@ -386,6 +419,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
         int changed=0;
         try {
+            long journalGroup=UndoJournal.begin(writable,"إزالة تصنيفات");
             for(Long id:ids){
                 if(id==null)continue;
                 try(Cursor c=writable.rawQuery("SELECT name,exclude_from_expense FROM categories WHERE id=? AND archived=0",new String[]{String.valueOf(id)})) {
@@ -402,16 +436,21 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                     changed+=writable.update("categories",cv,"id=?",new String[]{String.valueOf(id)});
                 } else changed+=writable.delete("categories","id=?",new String[]{String.valueOf(id)});
             }
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
         return changed;
     }
     public void setCategoryIcon(long categoryId,String icon){
         if(icon==null||icon.trim().isEmpty()||icon.codePointCount(0,icon.length())>8)
             throw new IllegalArgumentException("الرمز غير صالح");
-        ContentValues cv=new ContentValues();cv.put("emoji",icon.trim());
-        if(getWritableDatabase().update("categories",cv,"id=? AND archived=0",new String[]{String.valueOf(categoryId)})!=1)
-            throw new IllegalArgumentException("التصنيف غير موجود");
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
+        try{
+            long journalGroup=UndoJournal.begin(writable,"تغيير رمز تصنيف");
+            ContentValues cv=new ContentValues();cv.put("emoji",icon.trim());
+            if(writable.update("categories",cv,"id=? AND archived=0",new String[]{String.valueOf(categoryId)})!=1)
+                throw new IllegalArgumentException("التصنيف غير موجود");
+            UndoJournal.finish(writable,journalGroup);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     private void seed(SQLiteDatabase db) {
@@ -707,6 +746,9 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
 
     public long addCustomAccount(String name, String currency) {
         SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();
+        try{
+        long group=UndoJournal.begin(db,"إضافة حساب");
         int position = 100;
         try (Cursor c = db.rawQuery("SELECT COALESCE(MAX(position),0)+1 FROM accounts", null)) {
             if (c.moveToFirst()) position = c.getInt(0);
@@ -714,7 +756,9 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         ContentValues cv = new ContentValues();
         cv.put("name", name.trim()); cv.put("currency", currency); cv.put("balance_minor", 0);
         cv.put("built_in", 0); cv.put("position", position); cv.put("active", 1);
-        return db.insertOrThrow("accounts", null, cv);
+        long id=db.insertOrThrow("accounts",null,cv);
+        UndoJournal.finish(db,group);db.setTransactionSuccessful();return id;
+        }finally{db.endTransaction();}
     }
 
     public List<Models.SplitDetail> getSplitDetails(long transactionId) {
@@ -891,6 +935,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"إضافة تصنيف");
             requireUniqueCategoryName(writable,cleanName,kind,-1L);
             int position=100;
             try (Cursor c=writable.rawQuery(
@@ -902,7 +947,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             cv.put("name",cleanName);cv.put("kind",kind);cv.put("emoji",cleanEmoji);
             cv.put("position",position);cv.put("exclude_from_expense",0);
             long id=writable.insertOrThrow("categories",null,cv);
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
             return id;
         } finally { writable.endTransaction(); }
     }
@@ -912,6 +957,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase writable=getWritableDatabase();
         writable.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(writable,"تعديل اسم تصنيف");
             String oldName,kind;
             boolean excluded;
             try(Cursor c=writable.rawQuery(
@@ -920,7 +966,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 if(!c.moveToFirst())throw new IllegalArgumentException("التصنيف غير موجود أو مؤرشف");
                 oldName=c.getString(0);kind=c.getString(1);excluded=c.getInt(2)!=0;
             }
-            if(oldName.equals(clean)) { writable.setTransactionSuccessful(); return; }
+            if(oldName.equals(clean)) { UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful(); return; }
             CategoryNamingRules.validateRename(oldName,kind,excluded,clean);
             requireUniqueCategoryName(writable,clean,kind,categoryId);
             ContentValues updated=new ContentValues();
@@ -930,7 +976,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 throw new IllegalStateException("تعذّر تغيير اسم التصنيف");
             // Existing category audit trigger records the change. Transactions retain their
             // category ID and amount, so balances, debts and old historical rows are untouched.
-            writable.setTransactionSuccessful();
+            UndoJournal.finish(writable,journalGroup); writable.setTransactionSuccessful();
         } finally { writable.endTransaction(); }
     }
 
@@ -982,6 +1028,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         SQLiteDatabase db = getWritableDatabase();
         db.beginTransaction();
         try {
+            long journalGroup=UndoJournal.begin(db,"تغيير ترتيب الحسابات");
             long otherId = -1;
             int currentPosition = 0;
             int otherPosition = 0;
@@ -1000,7 +1047,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             ContentValues second = new ContentValues(); second.put("position", currentPosition);
             db.update("accounts", first, "id=?", new String[]{String.valueOf(accountId)});
             db.update("accounts", second, "id=?", new String[]{String.valueOf(otherId)});
-            db.setTransactionSuccessful();
+            UndoJournal.finish(db,journalGroup); db.setTransactionSuccessful();
         } finally {
             db.endTransaction();
         }
@@ -1008,6 +1055,8 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
 
     public boolean removeAccount(long accountId) {
         SQLiteDatabase db = getWritableDatabase();
+        db.beginTransaction();try{
+        long group=UndoJournal.begin(db,"إزالة حساب");
         Models.Account account = getAccount(accountId);
         if (account == null) throw new IllegalArgumentException("الحساب غير موجود");
         if (account.balanceMinor != 0) throw new IllegalArgumentException("يجب أن يكون رصيد الحساب صفرًا قبل حذفه");
@@ -1017,13 +1066,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         }
         if (references == 0) {
             db.delete("accounts", "id=?", new String[]{String.valueOf(accountId)});
-            BalanceWidgetProvider.updateAll(appContext);
+            UndoJournal.finish(db,group);db.setTransactionSuccessful();
             return false;
         }
         ContentValues cv = new ContentValues(); cv.put("active", 0);
         db.update("accounts", cv, "id=?", new String[]{String.valueOf(accountId)});
-        BalanceWidgetProvider.updateAll(appContext);
+        UndoJournal.finish(db,group);db.setTransactionSuccessful();
         return true;
+        }finally{db.endTransaction();BalanceWidgetProvider.updateAll(appContext);}
     }
 
     public long addTransaction(String type, long amountMinor, String currency, long accountId,
@@ -1649,8 +1699,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     }
 
     public void ignoreCapture(long captureId) {
-        ContentValues cv = new ContentValues(); cv.put("status", "IGNORED");
-        getWritableDatabase().update("capture_inbox", cv, "id=?", new String[]{String.valueOf(captureId)});
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
+        try{
+            long group=UndoJournal.begin(writable,"تجاهل رسالة مالية");
+            ContentValues cv=new ContentValues();cv.put("status","IGNORED");
+            if(writable.update("capture_inbox",cv,"id=? AND status='PENDING'",new String[]{String.valueOf(captureId)})!=1)
+                throw new IllegalArgumentException("الرسالة لم تعد معلقة");
+            UndoJournal.finish(writable,group);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     private boolean isCapturePending(long captureId) {
@@ -1895,16 +1951,20 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ");
         if (clean.length() < 2) throw new IllegalArgumentException("اكتب اسم الشخص");
         SQLiteDatabase writable = getWritableDatabase();
+        writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"إضافة شخص");
         try (Cursor c = writable.rawQuery("SELECT id FROM debt_people WHERE name=?", new String[]{clean})) {
             if (c.moveToFirst()) {
                 ContentValues active = new ContentValues(); active.put("active", 1);
                 writable.update("debt_people", active, "id=?", new String[]{String.valueOf(c.getLong(0))});
-                return c.getLong(0);
+                long id=c.getLong(0);UndoJournal.finish(writable,group);writable.setTransactionSuccessful();return id;
             }
         }
         ContentValues values = new ContentValues(); values.put("name", clean); values.put("active", 1);
         values.put("created_at", System.currentTimeMillis());
-        return writable.insertOrThrow("debt_people", null, values);
+        long id=writable.insertOrThrow("debt_people",null,values);
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();return id;
+        }finally{writable.endTransaction();}
     }
 
     public List<Models.DebtPerson> getDebtPeople() {
@@ -1935,17 +1995,26 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public void renameDebtPerson(long personId, String name) {
         String clean = name == null ? "" : name.trim().replaceAll("\\s+", " ");
         if (clean.length() < 2) throw new IllegalArgumentException("اكتب اسم الشخص");
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"تعديل اسم شخص");
         ContentValues values = new ContentValues(); values.put("name", clean);
-        if (getWritableDatabase().update("debt_people", values, "id=? AND active=1",
+        if (writable.update("debt_people", values, "id=? AND active=1",
                 new String[]{String.valueOf(personId)}) != 1) throw new IllegalArgumentException("الشخص غير موجود");
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     public void removeDebtPerson(long personId) {
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();try{
+        long group=UndoJournal.begin(writable,"إزالة شخص");
         long references = 0;
-        try (Cursor c = getReadableDatabase().rawQuery("SELECT COUNT(*) FROM debts WHERE person_id=?",
+        try (Cursor c = writable.rawQuery("SELECT COUNT(*) FROM debts WHERE person_id=?",
                 new String[]{String.valueOf(personId)})) { if (c.moveToFirst()) references = c.getLong(0); }
         if (references > 0) throw new IllegalArgumentException("لا يمكن حذف شخص له سجل ديون؛ يمكنك تعديل اسمه");
-        getWritableDatabase().delete("debt_people", "id=?", new String[]{String.valueOf(personId)});
+        if(writable.delete("debt_people", "id=?", new String[]{String.valueOf(personId)})!=1)
+            throw new IllegalArgumentException("الشخص غير موجود");
+        UndoJournal.finish(writable,group);writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();}
     }
 
     public long createManualDebt(long personId, String direction, String currency, long amountMinor, String note) {

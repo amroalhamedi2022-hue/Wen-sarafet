@@ -61,7 +61,7 @@ hist_section = SRC.split('public List<AuditEntry> getChangeHistoryPage(int page,
 marker = 'SAFE_CATEGORY_UNDO_SQL +'
 raw_history = hist_section.split('rawQuery(',1)[1].split('new String[]{table,table,term,',1)[0]
 history_sql = ''.join(tokens(raw_history.split(marker)[0])) + safe_sql + ''.join(tokens(raw_history.split(marker)[1]))
-assert history_sql.count('?') == 9, history_sql
+assert history_sql.count('?') == 10, history_sql
 
 conn.executescript('''
  CREATE TABLE change_history(id INTEGER PRIMARY KEY,table_name TEXT,record_id INTEGER,
@@ -81,7 +81,7 @@ conn.executescript('''
  INSERT INTO change_history VALUES(1,'transactions',91,'EDIT','before','after',1,0,3,4,'EXPENSE','EXPENSE',2,2,200,200);
 ''')
 def undoable():
-    result=conn.execute(history_sql, ('','', '', '%','%','%','%',30,0)).fetchone()
+    result=conn.execute(history_sql, ('','', '', '%','%','%','%','%',30,0)).fetchone()
     return result[7]
 assert undoable() == 1
 conn.execute('INSERT INTO undo_ranges VALUES(1,1)')

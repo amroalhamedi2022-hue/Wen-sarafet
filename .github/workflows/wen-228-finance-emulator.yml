@@ -1,7 +1,7 @@
-name: Wen 2.2.8 real finance and interaction emulator
+name: Wen 2.2.9 real finance and interaction emulator
 on:
   pull_request:
-    branches: [feature/wen-226-three-requested-fixes-20261113]
+    branches: [feature/wen-226-three-requested-fixes-20261113, feature/wen-228-finance-audit-motion-20261206]
     paths:
       - 'app/**'
       - 'tests/wen_228_scope_contract.py'
@@ -82,12 +82,12 @@ jobs:
           # The emulator action executes each newline as a separate /bin/sh -c call.
           # Keep the package-readiness retry loop on ONE shell command line.
           script: >-
-            bash -lc 'for attempt in $(seq 1 60); do if adb shell cmd package path android 2>/dev/null | grep -q "^package:"; then exec gradle :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.wensarafet.tracker.Wen228InstrumentedTest --no-daemon --console=plain; fi; sleep 5; done; echo "Android package service unavailable" >&2; exit 1'
+            bash -lc 'for attempt in $(seq 1 60); do if adb shell cmd package path android 2>/dev/null | grep -q "^package:"; then exec gradle :app:connectedDebugAndroidTest -Pandroid.testInstrumentationRunnerArguments.class=app.wensarafet.tracker.Wen228InstrumentedTest,app.wensarafet.tracker.WenVisualMotionInstrumentedTest --no-daemon --console=plain; fi; sleep 5; done; echo "Android package service unavailable" >&2; exit 1'
       - name: Preserve emulator test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: wen-228-finance-emulator-results-api${{ matrix.api-level }}
+          name: wen-229-finance-emulator-results-api${{ matrix.api-level }}
           path: |
             app/build/reports/androidTests/connected/
             app/build/outputs/androidTest-results/
