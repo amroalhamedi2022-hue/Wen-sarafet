@@ -274,9 +274,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         String pattern="%"+term+"%";
         String sql="SELECT COUNT(*) FROM change_history h WHERE (?='' OR h.table_name=?) " +
                 "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
-                "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?)";
+                "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ? "+
+                "OR strftime('%Y-%m-%d',h.created_at/1000,'unixepoch','localtime') LIKE ?)";
         try(Cursor c=getReadableDatabase().rawQuery(sql,
-                new String[]{table,table,term,pattern,pattern,pattern,pattern})) {
+                new String[]{table,table,term,pattern,pattern,pattern,pattern,pattern})) {
             return c.moveToFirst()?c.getInt(0):0;
         }
     }
@@ -310,9 +311,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "EXISTS(SELECT 1 FROM undo_ranges ur WHERE h.id BETWEEN ur.first_id AND ur.last_id) " +
                 "FROM change_history h WHERE (?='' OR h.table_name=?) " +
                  "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
-                 "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?) " +
+                 "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ? "+
+                "OR strftime('%Y-%m-%d',h.created_at/1000,'unixepoch','localtime') LIKE ?) " +
                  "ORDER BY h.id DESC LIMIT ? OFFSET ?",new String[]{table,table,term,
-                         pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
+                         pattern,pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
             while(c.moveToNext()) {
                 AuditEntry a=new AuditEntry();a.id=c.getLong(0);a.table=c.getString(1);a.recordId=c.getLong(2);
                 a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;a.undone=c.getInt(8)==1;
