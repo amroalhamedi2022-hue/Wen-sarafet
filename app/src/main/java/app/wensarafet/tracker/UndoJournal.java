@@ -208,6 +208,64 @@ final class UndoJournal {
         if(db.update("undo_groups",v,"id=?",new String[]{String.valueOf(group)})!=1)
             throw new IllegalStateException("Undo group could not be finalized");
     }
+    private static String displayValue(ContentValues v,String column){
+        if(v==null)return "غير موجود";
+        String result=v.getAsString(column);return result==null?"—":result;
+    }
+    private static String movementType(String kind){
+        if("EXPENSE".equals(kind))return "مصروف";
+        if("INCOME".equals(kind))return "دخل";
+        if("TRANSFER".equals(kind))return "تحويل";
+        if("OPEN".equals(kind))return "أصل دين";
+        if("PAYMENT".equals(kind)||"MANUAL_PAYMENT".equals(kind))return "سداد دين";
+        return kind==null?"—":kind;
+    }
+    static List<String> details(SQLiteDatabase db,long auditId){
+        List<String> result=new ArrayList<>();
+        long group=scalar(db,"SELECT id FROM undo_groups WHERE audit_id=?",String.valueOf(auditId));
+        if(group==0)return result;
+        for(Row r:rows(db,group).values()){
+            if(!r.changed())continue;
+            ContentValues before=r.before==null?null:decode(r.table,r.before);
+            ContentValues after=r.after==null?null:decode(r.table,r.after);
+            ContentValues available=after==null?before:after;
+            String currency=available.getAsString("currency");
+            if(r.table.name.equals("accounts")){
+                String a=before==null?"غير موجود":Money.format(before.getAsLong("balance_minor"),currency);
+                String b=after==null?"غير موجود":Money.format(after.getAsLong("balance_minor"),currency);
+                if(!a.equals(b))result.add("رصيد "+available.getAsString("name")+": "+a+" ← "+b);
+            }else if(r.table.name.equals("transactions")){
+                String a=before==null?"غير موجود":movementType(before.getAsString("type"))+" "+Money.format(before.getAsLong("amount_minor"),currency);
+                String b=after==null?"غير موجود":movementType(after.getAsString("type"))+" "+Money.format(after.getAsLong("amount_minor"),currency);
+                result.add("عملية #"+r.id+": "+a+" ← "+b);
+                if(!Objects.equals(displayValue(before,"special_kind"),displayValue(after,"special_kind")))
+                    result.add("نوع ارتباط الدين: "+displayValue(before,"special_kind")+" ← "+displayValue(after,"special_kind"));
+                if(before!=null&&after!=null&&!Objects.equals(before.getAsString("note"),after.getAsString("note")))
+                    result.add("الملاحظة: "+displayValue(before,"note")+" ← "+displayValue(after,"note"));
+                if(before!=null&&after!=null&&!Objects.equals(before.getAsLong("category_id"),after.getAsLong("category_id"))){
+                    result.add("التصنيف: "+categoryName(db,before.getAsLong("category_id"))+" ← "+categoryName(db,after.getAsLong("category_id")));
+                }
+            }else if(r.table.name.equals("debt_movements")){
+                result.add(movementType(available.getAsString("kind"))+" #"+r.id+": "+
+                        displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor")+" (وحدات العملة الصغرى)");
+            }else if(r.table.name.equals("debts")){
+                result.add((before==null?"إنشاء":after==null?"حذف":"تعديل")+" سجل دين #"+r.id);
+            }else if(r.table.name.equals("capture_inbox")){
+                result.add("رسالة "+available.getAsString("provider")+": "+displayValue(before,"status")+" ← "+displayValue(after,"status"));
+            }else if(r.table.name.equals("transaction_splits")){
+                result.add("جزء عملية #"+r.id+": "+displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor"));
+            }
+        }
+        if(result.isEmpty())result.add("تغيير موثّق في البيانات المرتبطة");
+        return result;
+    }
+    private static String categoryName(SQLiteDatabase db,Long id){
+        if(id==null)return "غير مصنف";
+        try(Cursor c=db.rawQuery("SELECT name FROM categories WHERE id=?",new String[]{String.valueOf(id)})){
+            return c.moveToFirst()?c.getString(0):"#"+id;
+        }
+    }
+
     static boolean isMember(SQLiteDatabase db,long auditId){
         return scalar(db,"SELECT COUNT(*) FROM undo_ranges WHERE ? BETWEEN first_id AND last_id",String.valueOf(auditId))!=0;
     }
