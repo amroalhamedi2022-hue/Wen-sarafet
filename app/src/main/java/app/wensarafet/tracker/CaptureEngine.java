@@ -25,7 +25,8 @@ public final class CaptureEngine {
             if (db.hasMatchingCapture(provider, channel, parsed.amountMinor, parsed.currency, parsed.type, parsed.counterparty, parsed.balanceMinor, receivedAt)) return;
             long id = db.insertCapture(provider, channel, sender, clean, parsed, fingerprint(provider + "|" + clean.toLowerCase(Locale.ROOT)), receivedAt);
             if (id < 0) return;
-            if (parsed.amountMinor != null && parsed.currency != null && parsed.type != null && !FinanceRules.TRANSFER.equals(parsed.type) && parsed.confidence >= 90) {
+            if (parsed.amountMinor != null && parsed.currency != null && parsed.type != null && !FinanceRules.TRANSFER.equals(parsed.type) && parsed.confidence >= 90
+                    && db.existingTransferCandidates(id).isEmpty()) {
                 long txId = db.importCapture(id, parsed.type);
                 if (txId >= 0) notifySaved(context, id, parsed, db, txId, clean); else notifyReview(context, id, parsed);
             } else notifyReview(context, id, parsed);
