@@ -237,17 +237,16 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     public static final class AuditEntry {
         public long id,recordId,createdAt;
         public String table,action,before,after;
-        public boolean undoable;
+        public boolean undoable, undone;
     }
     /** Guard shared by the history button and its execution to avoid stale/unsafe Undo. */
     private static final String SAFE_CATEGORY_UNDO_SQL =
-            "AND t.source='MANUAL' AND t.needs_review=0 " +
+            "AND t.source IN ('MANUAL','CAPTURED') AND t.needs_review=0 " +
             "AND t.destination_amount_minor IS NULL AND t.exchange_rate IS NULL " +
             "AND t.exchange_rate_source IS NULL AND t.exchange_rate_checked_at IS NULL " +
             "AND t.debt_person_id IS NULL AND t.debt_direction IS NULL " +
             "AND NOT EXISTS(SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id=t.id) " +
             "AND NOT EXISTS(SELECT 1 FROM debt_movements dm WHERE dm.transaction_id=t.id) " +
-            "AND NOT EXISTS(SELECT 1 FROM capture_inbox ci WHERE ci.transaction_id=t.id) " +
             "AND EXISTS(SELECT 1 FROM categories oldcat " +
             "WHERE oldcat.id=h.previous_category_id AND oldcat.kind=t.type) " +
             "AND EXISTS(SELECT 1 FROM categories newcat " +
@@ -289,7 +288,11 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "CASE WHEN h.action='DELETE' AND h.table_name='transactions' AND h.undone=0 " +
                 "AND EXISTS(SELECT 1 FROM deleted_transaction_snapshots ss WHERE ss.audit_id=h.id AND ss.restored_at IS NULL) " +
                 "AND NOT EXISTS(SELECT 1 FROM transactions other WHERE other.id=h.record_id) THEN 1 " +
-                "WHEN h.action='EDIT' AND h.undone=0 AND h.previous_category_id IS NOT NULL " +
+                "WHEN h.action IN ('ADD','RESTORE') AND h.table_name='transactions' AND h.undone=0 " +
+                "AND EXISTS(SELECT 1 FROM transactions t WHERE t.id=h.record_id AND " + SAFE_SIMPLE_MANUAL_EDIT +
+                "AND t.balance_impact_minor>=0) " +
+                "AND h.id=(SELECT MAX(next.id) FROM change_history next WHERE next.table_name='transactions' AND next.record_id=h.record_id) THEN 1 " +
+                "WHEN h.action='EDIT' AND h.table_name='transactions' AND h.undone=0 AND h.previous_category_id IS NOT NULL " +
                 "AND h.current_category_id IS NOT NULL AND h.previous_category_id!=h.current_category_id " +
                 "AND h.previous_type=h.current_type AND h.previous_account_id=h.current_account_id " +
                 "AND h.previous_amount_minor=h.current_amount_minor " +
@@ -300,7 +303,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 SAFE_CATEGORY_UNDO_SQL + ") " +
                 "AND h.id=(SELECT MAX(next.id) FROM change_history next " +
                 "WHERE next.table_name='transactions' AND next.record_id=h.record_id) " +
-                "THEN 1 ELSE 0 END " +
+                "THEN 1 ELSE 0 END,h.undone " +
                 "FROM change_history h WHERE (?='' OR h.table_name=?) " +
                  "AND (?='' OR h.action LIKE ? OR COALESCE(h.previous,'') LIKE ? " +
                  "OR COALESCE(h.current,'') LIKE ? OR CAST(h.record_id AS TEXT) LIKE ?) " +
@@ -308,7 +311,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                          pattern,pattern,pattern,pattern,String.valueOf(pageSize),String.valueOf(offset)})) {
             while(c.moveToNext()) {
                 AuditEntry a=new AuditEntry();a.id=c.getLong(0);a.table=c.getString(1);a.recordId=c.getLong(2);
-                a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;result.add(a);
+                a.action=c.getString(3);a.before=c.getString(4);a.after=c.getString(5);a.createdAt=c.getLong(6);a.undoable=c.getInt(7)==1;a.undone=c.getInt(8)==1;result.add(a);
             }
         }
         return result;
@@ -339,9 +342,11 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             }
             if(!FinanceRules.EXPENSE.equals(kind)&&!FinanceRules.INCOME.equals(kind))
                 throw new IllegalArgumentException("التراجع متاح لتغيير التصنيف العادي فقط");
-            // reclassifyTransaction nests an Android SQLite transaction. A failure in either
-            // step rolls back the entire outer transaction, including balances and audit state.
-            reclassifyTransaction(txId,kind,account,null,oldCategory,new ArrayList<>());
+            // Category reversal is metadata only. Do not recompute the historical
+            // posting, particularly when a provider message supplied a balance snapshot.
+            ContentValues category=new ContentValues();category.put("category_id",oldCategory);
+            if(writable.update("transactions",category,"id=?",new String[]{String.valueOf(txId)})!=1)
+                throw new IllegalStateException("تعذّر استرجاع التصنيف");
             ContentValues reversal=new ContentValues();reversal.put("action","UNDO");
             if(writable.update("change_history",reversal,
                     "id=(SELECT MAX(id) FROM change_history WHERE table_name='transactions' AND record_id=?) AND id>? AND action='EDIT'",
@@ -354,6 +359,33 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         } finally {
             writable.endTransaction();
         }
+    }
+
+    /** Undo an unchanged, ordinary manual ADD/RESTORE; delete creates a full
+     * snapshot so the reversal itself can be restored through the existing gate. */
+    public void undoAddedSimpleTransaction(long auditId) {
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
+        try{
+            long id;
+            try(Cursor c=writable.rawQuery("SELECT t.id FROM change_history h JOIN transactions t ON t.id=h.record_id "+
+                    "WHERE h.id=? AND h.table_name='transactions' AND h.action IN ('ADD','RESTORE') AND h.undone=0 AND "+
+                    SAFE_SIMPLE_MANUAL_EDIT+"AND t.balance_impact_minor>=0 "+
+                    "AND h.id=(SELECT MAX(next.id) FROM change_history next WHERE next.table_name='transactions' AND next.record_id=t.id)",
+                    new String[]{String.valueOf(auditId)})){
+                if(!c.moveToFirst())throw new IllegalArgumentException("تغيّرت العملية أو لم تعد آمنة للتراجع");
+                id=c.getLong(0);
+            }
+            deleteTransaction(id);
+            try(Cursor c=writable.rawQuery("SELECT 1 FROM deleted_transaction_snapshots s JOIN change_history h ON h.id=s.audit_id "+
+                    "WHERE s.transaction_id=? AND h.id>? AND h.action='DELETE' AND s.restored_at IS NULL",
+                    new String[]{String.valueOf(id),String.valueOf(auditId)})){
+                if(!c.moveToFirst())throw new IllegalStateException("لم تُحفظ نسخة الاسترجاع؛ أُلغي التراجع");
+            }
+            ContentValues mark=new ContentValues();mark.put("undone",1);
+            if(writable.update("change_history",mark,"id=? AND undone=0",new String[]{String.valueOf(auditId)})!=1)
+                throw new IllegalStateException("تعذّر تسجيل التراجع");
+            writable.setTransactionSuccessful();
+        }finally{writable.endTransaction();BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);}
     }
 
     /** Deletion is permanent only for unused categories; referenced categories are archived. */
