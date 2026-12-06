@@ -46,6 +46,21 @@ public final class WenScreenVisualMotion {
     private float startX, startY;
     private int swipeStartTab;
     private float swipeProgress;
+    private ValueAnimator pageAnimator;
+    private float committedProgress;
+    private static void clearOptics(View view){
+        if(view==null)return;
+        view.setRenderEffect(null);
+        view.setTranslationX(0f);view.setTranslationY(0f);
+        view.setScaleX(1f);view.setScaleY(1f);view.setAlpha(1f);
+    }
+    private void blurBelow(View view,float progress){
+        if(view==null)return;
+        float p=Math.max(0f,Math.min(1f,progress));
+        float radius=Ui.dp(context,14)*p;
+        view.setRenderEffect(radius<.5f?null:android.graphics.RenderEffect.createBlurEffect(
+                radius,radius,android.graphics.Shader.TileMode.CLAMP));
+    }
 
     public WenScreenVisualMotion(Context context) { this.context = context; }
 
@@ -85,6 +100,8 @@ public final class WenScreenVisualMotion {
 
     private static void showImmediately(FrameLayout host, View previous, View next) {
         next.animate().cancel();
+        clearOptics(next);
+        if(previous!=null)clearOptics(previous);
         next.setVisibility(View.VISIBLE);
         next.setAlpha(1f);
         next.setTranslationX(0f);
@@ -180,9 +197,10 @@ public final class WenScreenVisualMotion {
                               boolean targetPrimary, int tab) {
         // Legacy themes opt in only for the FAB reveal requested by the owner;
         // their existing tab/page motion remains otherwise unchanged.
-        if ((!Ui.isLiquidTheme(context) && !hasFabTransition())
-                || host == null || next == null) return false;
+        if ((!targetPrimary && !hasFabTransition()) || host == null || next == null) return false;
         final int token = ++visualGeneration;
+        if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}
+        if(previous!=null){previous.animate().cancel();clearOptics(previous);}
         if (!animate()) {
             if (fabOpening) currentIsFabPage = true;
             else if (targetPrimary) currentIsFabPage = false;
@@ -217,22 +235,34 @@ public final class WenScreenVisualMotion {
         final int direction = lastPrimaryTab >= HOME && lastPrimaryTab <= LAST_TAB
                 ? Integer.compare(tab, lastPrimaryTab) : 0;
         lastPrimaryTab = tab;
-        // Single outgoing page removed immediately: avoid two full-screen
-        // finance pages continuously composited by the GPU.
-        showImmediately(host, previous, next);
-        if (direction == 0) {
-            next.setAlpha(.94f);
-            next.setTranslationY(Ui.dp(context,3));
-            next.animate().alpha(1f).translationY(0f).setDuration(115L)
-                    .setInterpolator(RELEASE).start();
-        } else {
-            View content = next.findViewWithTag(PRIMARY_SCROLL_TAG);
-            if (content != null) {
-                content.setTranslationX(-direction * Ui.dp(context, 34));
-                content.animate().translationX(0f).setDuration(165L)
-                        .setInterpolator(SOFT).start();
-            }
+        if(direction==0||previous==null||host.getWidth()==0){
+            showImmediately(host,previous,next);
+            return true;
         }
+        // Incoming page is above outgoing page. Only the outgoing layer blurs.
+        // Finish and dispose both layers on cancellation, navigation or reduced motion.
+        float initial=Math.min(.72f,Math.max(0f,committedProgress));
+        committedProgress=0f;
+        final int width=host.getWidth();
+        next.setVisibility(View.VISIBLE);next.setAlpha(1f);
+        next.setTranslationX(-direction*width*(1f-initial));
+        previous.setAlpha(1f);
+        blurBelow(previous,initial);
+        pageAnimator=ValueAnimator.ofFloat(initial,1f);
+        pageAnimator.setDuration(Math.max(120L,(long)(300L*(1f-initial))));
+        pageAnimator.setInterpolator(RELEASE);
+        pageAnimator.addUpdateListener(a->{
+            if(token!=visualGeneration)return;
+            float p=(Float)a.getAnimatedValue();
+            next.setTranslationX(-direction*width*(1f-p));
+            blurBelow(previous,p);
+        });
+        pageAnimator.addListener(new AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(Animator a){
+                if(token==visualGeneration)showImmediately(host,previous,next);
+            }
+        });
+        pageAnimator.start();
         return true;
     }
 
@@ -245,8 +275,7 @@ public final class WenScreenVisualMotion {
                 || rawY < location[1] || rawY > location[1]+child.getHeight()) return false;
         if (child instanceof HorizontalScrollView || child instanceof EditText
                 || child instanceof SeekBar
-                || child.canScrollHorizontally(-1) || child.canScrollHorizontally(1)
-                || child.isClickable() || child.isLongClickable()) return true;
+                || child.canScrollHorizontally(-1) || child.canScrollHorizontally(1)) return true;
         if (!(child instanceof ViewGroup)) return false;
         ViewGroup group = (ViewGroup) child;
         for (int i=group.getChildCount()-1;i>=0;i--)
@@ -258,9 +287,11 @@ public final class WenScreenVisualMotion {
         if (dragging && originalTabs != null) {
             NavigationVisualDecorator.endSwipe(originalTabs, swipeStartTab, swipeProgress, committed);
         }
+        boolean hadDrag=dragging;
         tracking = false;
         dragging = false;
         swipeProgress = 0f;
+        if(hadDrag && screen!=null)screen.setRenderEffect(null);
         View content = screen == null ? null : screen.findViewWithTag(PRIMARY_SCROLL_TAG);
         if (content != null && content.getTranslationX() != 0f) {
             content.animate().cancel();
@@ -279,7 +310,7 @@ public final class WenScreenVisualMotion {
     public boolean interceptSwipe(MotionEvent event, FrameLayout host, View screen,
                                   boolean allowed, int tab, Consumer<MotionEvent> cancelChild) {
         int action=event.getActionMasked();
-        if (!Ui.isLiquidTheme(context) || !allowed || host == null || screen == null
+        if (!allowed || host == null || screen == null
                 || originalTabs == null || tab < HOME || tab > LAST_TAB) {
             if (tracking || dragging) resetSwipe(screen, false);
             return false;
@@ -290,8 +321,9 @@ public final class WenScreenVisualMotion {
                 startX = event.getX();
                 startY = event.getY();
                 swipeStartTab=tab;
-                tracking = startY > Ui.dp(context,128)
-                        && startY < host.getHeight()-Ui.dp(context,100)
+                tracking = startY > Ui.dp(context,80)
+                        && startY < host.getHeight()-Ui.dp(context,80)
+                        && startX>Ui.dp(context,18) && startX<host.getWidth()-Ui.dp(context,18)
                         && !protectedHorizontalTarget(screen,event.getRawX(),event.getRawY());
                 return false;
             case MotionEvent.ACTION_POINTER_DOWN:
@@ -302,14 +334,14 @@ public final class WenScreenVisualMotion {
                 if (!tracking || swipeStartTab!=tab) return dragging;
                 float dx=event.getX()-startX,dy=event.getY()-startY;
                 if (!dragging) {
-                    if (Math.abs(dy)>Ui.dp(context,22) && Math.abs(dy)>Math.abs(dx)) {
+                    if (Math.abs(dy)>Ui.dp(context,16) && Math.abs(dy)>Math.abs(dx)*1.10f) {
                         resetSwipe(screen, false);
                         return false;
                     }
                     int target=tab+(dx>0f ? 1 : -1);
-                    if (Math.abs(dx)>Math.max(Ui.dp(context,48),
-                            ViewConfiguration.get(context).getScaledTouchSlop()*3f)
-                            && Math.abs(dx)>Math.abs(dy)*1.65f
+                    if (Math.abs(dx)>Math.max(Ui.dp(context,20),
+                            ViewConfiguration.get(context).getScaledTouchSlop()*1.5f)
+                            && Math.abs(dx)>Math.abs(dy)*1.10f
                             && target>=HOME && target<=LAST_TAB) {
                         dragging = true;
                         MotionEvent cancel=MotionEvent.obtain(event);
@@ -328,7 +360,8 @@ public final class WenScreenVisualMotion {
                     int preview = tab + (dx > 0f ? 1 : -1);
                     boolean valid = preview >= HOME && preview <= LAST_TAB;
                     swipeProgress = valid ? Math.max(0f, Math.min(1f,
-                            (Math.abs(dx) - Ui.dp(context, 48)) / Ui.dp(context, 70))) : 0f;
+                            Math.abs(dx) / Math.max(1f,host.getWidth()))) : 0f;
+                    if(animate())blurBelow(screen,swipeProgress);
                     NavigationVisualDecorator.followSwipe(originalTabs, tab,
                             valid ? preview : tab, swipeProgress);
                     return true;
@@ -341,9 +374,10 @@ public final class WenScreenVisualMotion {
                 }
                 int target=tab+(event.getX()>startX ? 1 : -1);
                 float distance=Math.abs(event.getX()-startX);
-                TextView destination = distance >= Ui.dp(context, 70)
+                TextView destination = distance >= Math.min(Ui.dp(context,82),host.getWidth()*.18f)
                         && target >= HOME && target <= LAST_TAB ? originalTabs[target] : null;
                 boolean committed = destination != null && destination.isAttachedToWindow();
+                committedProgress=committed?swipeProgress:0f;
                 resetSwipe(screen, committed);
                 if (committed) destination.performClick();
                 return true;
