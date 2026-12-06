@@ -176,4 +176,56 @@ public class Wen228InstrumentedTest {
             WenTouchRipple.bindTree(v);assertSame(layers,v.getForeground());
         });
     }
+    private static android.widget.Button findButton(android.view.View root,String text){
+        if(root instanceof android.widget.Button&&text.contentEquals(((android.widget.Button)root).getText()))
+            return (android.widget.Button)root;
+        if(root instanceof android.view.ViewGroup){
+            android.view.ViewGroup group=(android.view.ViewGroup)root;
+            for(int i=0;i<group.getChildCount();i++){
+                android.widget.Button found=findButton(group.getChildAt(i),text);if(found!=null)return found;
+            }
+        }
+        return null;
+    }
+    private static Object readField(Object target,String name){
+        try{java.lang.reflect.Field field=target.getClass().getDeclaredField(name);field.setAccessible(true);return field.get(target);}
+        catch(Exception e){throw new AssertionError(e);}
+    }
+    @Test public void realAuditScreenShowsUndoAndRedoControls(){
+        long tx=db.importCapture(capture("BOP","EXPENSE",9000),"EXPENSE");long audit=group();
+        // Only the isolated debug test package may open the private view builder.
+        // This does not change production activation logic or create a license.
+        try(androidx.test.core.app.ActivityScenario<MainActivity> scenario=
+                androidx.test.core.app.ActivityScenario.launch(MainActivity.class)){
+            java.util.concurrent.atomic.AtomicBoolean ready=new java.util.concurrent.atomic.AtomicBoolean();
+            for(int i=0;i<100&&!ready.get();i++){
+                scenario.onActivity(a->ready.set(Boolean.TRUE.equals(readField(a,"startupResolved"))));
+                if(!ready.get())android.os.SystemClock.sleep(100);
+            }
+            assertTrue("Startup did not finish",ready.get());
+            scenario.onActivity(a->{
+                try{
+                    assertEquals("app.wensarafet.tracker.recovered.debug",a.getPackageName());
+                    java.lang.reflect.Field field=MainActivity.class.getDeclaredField("db");field.setAccessible(true);field.set(a,db);
+                    java.lang.reflect.Method history=MainActivity.class.getDeclaredMethod("showAuditHistory");history.setAccessible(true);history.invoke(a);
+                    android.view.View root=(android.view.View)readField(a,"activeScreen");
+                    android.widget.Button undo=findButton(root,"تراجع");assertNotNull("Audit screen has no visible Undo control",undo);
+                    assertTrue(undo.isEnabled());assertTrue(undo.hasOnClickListeners());
+                    assertNotNull(findButton(root,"الإجراءات المترابطة"));
+                    assertNotNull(findButton(root,"السجل الكامل"));
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            db.replayAuditGroup(audit,false);balances(10000,2000);
+            scenario.onActivity(a->{
+                try{
+                    java.lang.reflect.Method history=MainActivity.class.getDeclaredMethod("showAuditHistory");history.setAccessible(true);history.invoke(a);
+                    android.view.View root=(android.view.View)readField(a,"activeScreen");
+                    android.widget.Button redo=findButton(root,"إعادة التنفيذ");
+                    assertNotNull("Audit screen has no Redo control after Undo",redo);
+                    assertTrue(redo.isEnabled());assertTrue(redo.hasOnClickListeners());
+                }catch(Exception e){throw new AssertionError(e);}
+            });
+            db.replayAuditGroup(audit,true);balances(9000,2000);
+        }
+    }
 }
