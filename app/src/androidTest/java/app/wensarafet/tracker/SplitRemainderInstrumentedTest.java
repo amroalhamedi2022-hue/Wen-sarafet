@@ -395,7 +395,7 @@ public final class SplitRemainderInstrumentedTest {
         FinanceDbHelper helper = new FinanceDbHelper(context);
         try {
             SQLiteDatabase sqlite = helper.getWritableDatabase();
-            assertEquals("v15 financial database schema", 15, sqlite.getVersion());
+            assertEquals("v16 financial database schema", 16, sqlite.getVersion());
             Models.Account account = sampleIlsAccount(helper);
             sqlite.execSQL("UPDATE accounts SET balance_minor=? WHERE id=?",
                     new Object[]{15000L, account.id});
