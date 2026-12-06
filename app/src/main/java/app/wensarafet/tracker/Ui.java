@@ -515,6 +515,8 @@ public final class Ui {
     }
 
     public static void pressAnimation(View view) {
+        WenTouchRipple.bind(view);
+        view.post(() -> WenTouchRipple.bind(view));
         if (isLiquidTheme(view.getContext())
                 || view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable) {
             // The circular FAB uses the same press response in every theme.
