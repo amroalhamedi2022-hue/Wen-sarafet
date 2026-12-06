@@ -325,6 +325,10 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         return result;
     }
 
+    public List<String> auditGroupDetails(long auditId){
+        return UndoJournal.details(getReadableDatabase(),auditId);
+    }
+
     public void replayAuditGroup(long auditId,boolean redo){
         UndoJournal.replay(getWritableDatabase(),auditId,redo);
         BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);
