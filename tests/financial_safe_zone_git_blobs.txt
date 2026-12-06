@@ -4,7 +4,7 @@
 # Explicit 2026-11-04 owner request: fix debt reclassification, auditable manual balance updates, and safe linked repayments.
 # Explicit 2026-11-13 owner request: reclassifying received money as debt repayment must use one net balance delta.
 # Each change must retain account and historical data; do not automatically reconcile prior balances.
-d07070da2505d16a73e3f028a0ad3412e5c41f0e  app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java
+7bc9542c4606099b691568b048dddd3d7b67f1a8  app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java
 45816dd1bbd3fc846b4c00a40f5ca78166430a99  app/src/main/java/app/wensarafet/tracker/BalanceReclassificationRules.java
 37badf39525c09eaf4e5abf5565031bcab7cd108  app/src/main/java/app/wensarafet/tracker/FinanceRules.java
 6a0fb5a1af1cba7f25f5bdd1206163086e025a71  app/src/main/java/app/wensarafet/tracker/DebtLedgerRules.java
@@ -12,3 +12,6 @@ d07070da2505d16a73e3f028a0ad3412e5c41f0e  app/src/main/java/app/wensarafet/track
 c0a4035962b904d2309938bdbab5bbb21bdce5e3  app/src/main/java/app/wensarafet/tracker/SplitDebtRules.java
 81c4742442374b642a60a5ecc80092ddd05c3e3b  app/src/main/java/app/wensarafet/tracker/NonNegativeBalanceRules.java
 3a551c8bc2f370981cf59684c9d2ff6eefc7b9e4  app/src/main/java/app/wensarafet/tracker/Money.java
+
+# 2.2.8 owner-approved grouped undo and transfer reconciliation.
+8220465814693115f167224008e79d97f74197fd  app/src/main/java/app/wensarafet/tracker/UndoJournal.java

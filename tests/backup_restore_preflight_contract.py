@@ -14,7 +14,7 @@ RESTORE = SOURCE.split("public static synchronized void restore(", 1)[1].split(
     "private static Properties collectPreferences", 1
 )[0]
 
-assert "static final int DB_VERSION = 15" in HELPER
+assert "static final int DB_VERSION = 16" in HELPER
 assert "validateSqlite(temp)" in RESTORE
 assert RESTORE.index("validateSqlite(temp)") < RESTORE.index("target.renameTo(old)")
 assert RESTORE.index("checkpointLiveDatabase(target)") < RESTORE.index("target.renameTo(old)")
