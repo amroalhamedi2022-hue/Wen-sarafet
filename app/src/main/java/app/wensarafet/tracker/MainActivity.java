@@ -3914,6 +3914,19 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("إلغاء",null).show());
         tools.addView(filter,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));
         body.addView(tools,fieldWrapParams());
+        LinearLayout dates=Ui.row(this);
+        Button date=miniButton("اختيار التاريخ");
+        date.setOnClickListener(v->{
+            Calendar today=Calendar.getInstance();
+            android.app.DatePickerDialog picker=new android.app.DatePickerDialog(this,(view,y,month,day)->
+                    showAuditHistory(0,String.format(Locale.US,"%04d-%02d-%02d",y,month+1,day),selectedTable),
+                    today.get(Calendar.YEAR),today.get(Calendar.MONTH),today.get(Calendar.DAY_OF_MONTH));
+            picker.getDatePicker().setMaxDate(System.currentTimeMillis());showRippleDialog(picker);
+        });
+        dates.addView(date,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        Button clear=miniButton("مسح الفلاتر");clear.setOnClickListener(v->showAuditHistory(0,"",""));
+        dates.addView(clear,new LinearLayout.LayoutParams(0,Ui.dp(this,44),1));
+        body.addView(dates,fieldWrapParams());
         body.addView(Ui.text(this,total+" حدث • صفحة "+(safePage+1)+" من "+pageCount,
                 12,Ui.MUTED,false),fieldWrapParams());
 
