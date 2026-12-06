@@ -4,7 +4,7 @@
 # Explicit 2026-11-04 owner request: fix debt reclassification, auditable manual balance updates, and safe linked repayments.
 # Explicit 2026-11-13 owner request: reclassifying received money as debt repayment must use one net balance delta.
 # Each change must retain account and historical data; do not automatically reconcile prior balances.
-cdf18fde800026d30d3a20ad2d7385322f7bb799  app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java
+b739d7a3bdaf42ce38f3d92965fddf0f355d2893  app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java
 45816dd1bbd3fc846b4c00a40f5ca78166430a99  app/src/main/java/app/wensarafet/tracker/BalanceReclassificationRules.java
 37badf39525c09eaf4e5abf5565031bcab7cd108  app/src/main/java/app/wensarafet/tracker/FinanceRules.java
 6a0fb5a1af1cba7f25f5bdd1206163086e025a71  app/src/main/java/app/wensarafet/tracker/DebtLedgerRules.java
