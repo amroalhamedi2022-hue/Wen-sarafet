@@ -20,6 +20,7 @@ import android.widget.TextView;
 
 import java.util.ArrayList;
 import java.util.function.Consumer;
+import java.util.function.IntFunction;
 
 /**
  * Ported optical choreography from the isolated 1.8.8-sandbox.
@@ -48,6 +49,12 @@ public final class WenScreenVisualMotion {
     private float swipeProgress;
     private ValueAnimator pageAnimator;
     private float committedProgress;
+    private View previewPage;
+    private int previewTarget=-1;
+    private int dragDirection;
+    private FrameLayout previewHost;
+    private boolean swallowGesture;
+    private final android.graphics.RenderEffect[] blurCache=new android.graphics.RenderEffect[15];
     private static void clearOptics(View view){
         if(view==null)return;
         view.setRenderEffect(null);
@@ -57,9 +64,15 @@ public final class WenScreenVisualMotion {
     private void blurBelow(View view,float progress){
         if(view==null)return;
         float p=Math.max(0f,Math.min(1f,progress));
-        float radius=Ui.dp(context,14)*p;
-        view.setRenderEffect(radius<.5f?null:android.graphics.RenderEffect.createBlurEffect(
-                radius,radius,android.graphics.Shader.TileMode.CLAMP));
+        int step=Math.round(14*p);
+        try{
+            if(step==0){view.setRenderEffect(null);return;}
+            if(blurCache[step]==null){
+                float radius=Ui.dp(context,step);
+                blurCache[step]=android.graphics.RenderEffect.createBlurEffect(radius,radius,android.graphics.Shader.TileMode.CLAMP);
+            }
+            view.setRenderEffect(blurCache[step]);
+        }catch(RuntimeException ignored){view.setRenderEffect(null);}
     }
 
     public WenScreenVisualMotion(Context context) { this.context = context; }
@@ -197,10 +210,12 @@ public final class WenScreenVisualMotion {
                               boolean targetPrimary, int tab) {
         // Legacy themes opt in only for the FAB reveal requested by the owner;
         // their existing tab/page motion remains otherwise unchanged.
-        if ((!targetPrimary && !hasFabTransition()) || host == null || next == null) return false;
-        final int token = ++visualGeneration;
+        if(host==null||next==null)return false;
+        final int token=++visualGeneration;
         if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}
+        discardPreview();
         if(previous!=null){previous.animate().cancel();clearOptics(previous);}
+        if(!targetPrimary&&!hasFabTransition()){committedProgress=0f;return false;}
         if (!animate()) {
             if (fabOpening) currentIsFabPage = true;
             else if (targetPrimary) currentIsFabPage = false;
@@ -241,7 +256,7 @@ public final class WenScreenVisualMotion {
         }
         // Incoming page is above outgoing page. Only the outgoing layer blurs.
         // Finish and dispose both layers on cancellation, navigation or reduced motion.
-        float initial=Math.min(.72f,Math.max(0f,committedProgress));
+        float initial=Math.min(1f,Math.max(0f,committedProgress));
         committedProgress=0f;
         final int width=host.getWidth();
         next.setVisibility(View.VISIBLE);next.setAlpha(1f);
@@ -249,7 +264,7 @@ public final class WenScreenVisualMotion {
         previous.setAlpha(1f);
         blurBelow(previous,initial);
         pageAnimator=ValueAnimator.ofFloat(initial,1f);
-        pageAnimator.setDuration(Math.max(120L,(long)(300L*(1f-initial))));
+        pageAnimator.setDuration(Math.max(75L,(long)(280L*(1f-initial))));
         pageAnimator.setInterpolator(RELEASE);
         pageAnimator.addUpdateListener(a->{
             if(token!=visualGeneration)return;
@@ -283,106 +298,129 @@ public final class WenScreenVisualMotion {
         return false;
     }
 
-    private void resetSwipe(View screen, boolean committed) {
-        if (dragging && originalTabs != null) {
-            NavigationVisualDecorator.endSwipe(originalTabs, swipeStartTab, swipeProgress, committed);
-        }
-        boolean hadDrag=dragging;
-        tracking = false;
-        dragging = false;
-        swipeProgress = 0f;
-        if(hadDrag && screen!=null)screen.setRenderEffect(null);
-        View content = screen == null ? null : screen.findViewWithTag(PRIMARY_SCROLL_TAG);
-        if (content != null && content.getTranslationX() != 0f) {
-            content.animate().cancel();
-            if (!animate()) content.setTranslationX(0f);
-            else content.animate().translationX(0f).setDuration(165L)
-                    .setInterpolator(RELEASE).start();
-        }
+    private void discardPreview(){
+        if(previewPage!=null&&previewHost!=null)removeIfAttached(previewHost,previewPage);
+        previewPage=null;previewHost=null;previewTarget=-1;
     }
 
-    /**
-     * Never intercepts single taps, vertical scroll, editable fields, horizontal
-     * galleries or protected screens. The Activity supplies 'allowed' only for
-     * an authenticated primary screen. A successful swipe calls the original
-     * tab's performClick(), not any database/financial/transaction method.
-     */
-    public boolean interceptSwipe(MotionEvent event, FrameLayout host, View screen,
-                                  boolean allowed, int tab, Consumer<MotionEvent> cancelChild) {
+    private void resetSwipe(View screen,boolean committed){
+        if(dragging&&originalTabs!=null)
+            NavigationVisualDecorator.endSwipe(originalTabs,swipeStartTab,swipeProgress,committed);
+        tracking=false;dragging=false;swipeProgress=0f;
+        if(!committed){discardPreview();clearOptics(screen);}
+    }
+
+    private void settleCancelled(View screen,FrameLayout host){
+        if(previewPage==null||!animate()||swipeProgress<=0f){resetSwipe(screen,false);return;}
+        final View incoming=previewPage;
+        final int direction=dragDirection;
+        final int token=++visualGeneration;
+        float initial=swipeProgress;
+        if(originalTabs!=null)NavigationVisualDecorator.endSwipe(originalTabs,swipeStartTab,swipeProgress,false);
+        tracking=false;dragging=false;swipeProgress=0f;
+        pageAnimator=ValueAnimator.ofFloat(initial,0f);
+        pageAnimator.setDuration(180L);pageAnimator.setInterpolator(RELEASE);
+        pageAnimator.addUpdateListener(a->{
+            if(token!=visualGeneration)return;
+            float p=(Float)a.getAnimatedValue();
+            incoming.setTranslationX(-direction*host.getWidth()*(1f-p));
+            blurBelow(screen,p);
+        });
+        pageAnimator.addListener(new AnimatorListenerAdapter(){
+            @Override public void onAnimationEnd(Animator a){
+                if(token==visualGeneration){discardPreview();clearOptics(screen);}
+            }
+        });
+        pageAnimator.start();
+    }
+
+    /** A horizontal intent cancels the child gesture once, then moves the real
+     * adjacent page over the current page. Vertical scrolling and tap/hold
+     * remain native until the directional threshold is crossed. */
+    public boolean interceptSwipe(MotionEvent event,FrameLayout host,View screen,
+                                  boolean allowed,int tab,Consumer<MotionEvent> cancelChild,
+                                  IntFunction<View> previewBuilder){
         int action=event.getActionMasked();
-        if (!allowed || host == null || screen == null
-                || originalTabs == null || tab < HOME || tab > LAST_TAB) {
-            if (tracking || dragging) resetSwipe(screen, false);
+        if(swallowGesture){
+            if(action==MotionEvent.ACTION_UP||action==MotionEvent.ACTION_CANCEL)swallowGesture=false;
+            return true;
+        }
+        if(pageAnimator!=null&&pageAnimator.isRunning()){
+            if(action==MotionEvent.ACTION_DOWN)swallowGesture=true;
+            return true;
+        }
+        if(!allowed||host==null||screen==null||originalTabs==null||tab<HOME||tab>LAST_TAB){
+            if(tracking||dragging)resetSwipe(screen,false);
             return false;
         }
-        switch (action) {
+        switch(action){
             case MotionEvent.ACTION_DOWN:
-                resetSwipe(screen, false);
-                startX = event.getX();
-                startY = event.getY();
-                swipeStartTab=tab;
-                tracking = startY > Ui.dp(context,80)
-                        && startY < host.getHeight()-Ui.dp(context,80)
-                        && startX>Ui.dp(context,18) && startX<host.getWidth()-Ui.dp(context,18)
-                        && !protectedHorizontalTarget(screen,event.getRawX(),event.getRawY());
+                resetSwipe(screen,false);
+                startX=event.getX();startY=event.getY();swipeStartTab=tab;
+                tracking=startY>Ui.dp(context,72)&&startY<host.getHeight()-Ui.dp(context,72)
+                        &&startX>Ui.dp(context,18)&&startX<host.getWidth()-Ui.dp(context,18)
+                        &&!protectedHorizontalTarget(screen,event.getRawX(),event.getRawY());
                 return false;
             case MotionEvent.ACTION_POINTER_DOWN:
             case MotionEvent.ACTION_CANCEL:
-                resetSwipe(screen, false);
-                return false;
+                boolean consumed=dragging;
+                if(consumed){settleCancelled(screen,host);swallowGesture=action!=MotionEvent.ACTION_CANCEL;}
+                else resetSwipe(screen,false);
+                return consumed;
             case MotionEvent.ACTION_MOVE:
-                if (!tracking || swipeStartTab!=tab) return dragging;
+                if(!tracking||swipeStartTab!=tab)return dragging;
                 float dx=event.getX()-startX,dy=event.getY()-startY;
-                if (!dragging) {
-                    if (Math.abs(dy)>Ui.dp(context,16) && Math.abs(dy)>Math.abs(dx)*1.10f) {
-                        resetSwipe(screen, false);
-                        return false;
+                if(!dragging){
+                    if(Math.abs(dy)>Ui.dp(context,16)&&Math.abs(dy)>Math.abs(dx)*1.1f){
+                        resetSwipe(screen,false);return false;
                     }
-                    int target=tab+(dx>0f ? 1 : -1);
-                    if (Math.abs(dx)>Math.max(Ui.dp(context,20),
-                            ViewConfiguration.get(context).getScaledTouchSlop()*1.5f)
-                            && Math.abs(dx)>Math.abs(dy)*1.10f
-                            && target>=HOME && target<=LAST_TAB) {
-                        dragging = true;
+                    int direction=dx>0f?1:-1;
+                    int target=tab+direction;
+                    if(Math.abs(dx)>Math.max(Ui.dp(context,18),ViewConfiguration.get(context).getScaledTouchSlop()*1.5f)
+                            &&Math.abs(dx)>Math.abs(dy)*1.08f&&target>=HOME&&target<=LAST_TAB){
+                        dragging=true;dragDirection=direction;previewTarget=target;
                         MotionEvent cancel=MotionEvent.obtain(event);
                         cancel.setAction(MotionEvent.ACTION_CANCEL);
-                        cancelChild.accept(cancel);
-                        cancel.recycle();
+                        cancelChild.accept(cancel);cancel.recycle();
+                        if(animate()){
+                            try{
+                                previewPage=previewBuilder.apply(target);
+                                if(previewPage!=null){
+                                    previewHost=host;
+                                    previewPage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+                                    previewPage.setTranslationX(-direction*host.getWidth());
+                                    host.addView(previewPage,new FrameLayout.LayoutParams(-1,-1));
+                                }
+                            }catch(RuntimeException unavailable){discardPreview();previewTarget=target;}
+                        }
                     }
                 }
-                if (dragging) {
-                    float limit=Ui.dp(context,84);
-                    View content = screen.findViewWithTag(PRIMARY_SCROLL_TAG);
-                    if (content != null && animate()) {
-                        content.animate().cancel();
-                        content.setTranslationX(Math.max(-limit, Math.min(limit, dx * .26f)));
+                if(dragging){
+                    swipeProgress=Math.max(0f,Math.min(1f,dx*dragDirection/Math.max(1f,host.getWidth())));
+                    if(previewPage!=null){
+                        previewPage.setTranslationX(-dragDirection*host.getWidth()*(1f-swipeProgress));
+                        blurBelow(screen,swipeProgress);
                     }
-                    int preview = tab + (dx > 0f ? 1 : -1);
-                    boolean valid = preview >= HOME && preview <= LAST_TAB;
-                    swipeProgress = valid ? Math.max(0f, Math.min(1f,
-                            Math.abs(dx) / Math.max(1f,host.getWidth()))) : 0f;
-                    if(animate())blurBelow(screen,swipeProgress);
-                    NavigationVisualDecorator.followSwipe(originalTabs, tab,
-                            valid ? preview : tab, swipeProgress);
+                    NavigationVisualDecorator.followSwipe(originalTabs,tab,tab+dragDirection,swipeProgress);
                     return true;
                 }
                 return false;
             case MotionEvent.ACTION_UP:
-                if (!dragging) {
-                    tracking = false;
-                    return false;
-                }
-                int target=tab+(event.getX()>startX ? 1 : -1);
-                float distance=Math.abs(event.getX()-startX);
-                TextView destination = distance >= Math.min(Ui.dp(context,82),host.getWidth()*.18f)
-                        && target >= HOME && target <= LAST_TAB ? originalTabs[target] : null;
-                boolean committed = destination != null && destination.isAttachedToWindow();
-                committedProgress=committed?swipeProgress:0f;
-                resetSwipe(screen, committed);
-                if (committed) destination.performClick();
+                if(!dragging){tracking=false;return false;}
+                float distance=(event.getX()-startX)*dragDirection;
+                int target=tab+dragDirection;
+                TextView destination=distance>=Math.min(Ui.dp(context,82),host.getWidth()*.18f)
+                        &&target>=HOME&&target<=LAST_TAB?originalTabs[target]:null;
+                if(destination!=null&&destination.isAttachedToWindow()){
+                    committedProgress=previewPage!=null?swipeProgress:0f;
+                    resetSwipe(screen,true);
+                    destination.performClick();
+                    // A route that failed its auth/availability check must not
+                    // leave a non-interactive preview covering the live page.
+                    if(previewPage!=null){discardPreview();clearOptics(screen);committedProgress=0f;}
+                }else{settleCancelled(screen,host);}
                 return true;
-            default:
-                return dragging;
+            default:return dragging;
         }
     }
 }
