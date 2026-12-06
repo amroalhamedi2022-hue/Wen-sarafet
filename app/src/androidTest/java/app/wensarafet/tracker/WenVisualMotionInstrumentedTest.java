@@ -130,9 +130,9 @@ public final class WenVisualMotionInstrumentedTest {
             MotionEvent move = touch(MotionEvent.ACTION_MOVE, 750f, 610f);
             try {
                 assertFalse(visual.interceptSwipe(down, host, screen,
-                        false, 1, ignored -> cancelled.incrementAndGet()));
+                        false, 1, ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertFalse(visual.interceptSwipe(move, host, screen,
-                        false, 1, ignored -> cancelled.incrementAndGet()));
+                        false, 1, ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertEquals("Protected financial actions must not be cancelled",
                         0, cancelled.get());
                 assertEquals(0f, screen.getTranslationX(), 0f);
@@ -161,14 +161,14 @@ public final class WenVisualMotionInstrumentedTest {
             MotionEvent up = touch(MotionEvent.ACTION_UP, 830f, 545f);
             try {
                 assertFalse(visual.interceptSwipe(down, host, screen, true, 1,
-                        ignored -> cancelled.incrementAndGet()));
+                        ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertTrue("Liquid horizontal intent must be recognized",
                         visual.interceptSwipe(move, host, screen, true, 1,
-                                ignored -> cancelled.incrementAndGet()));
+                                ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertTrue(visual.interceptSwipe(moveAgain, host, screen, true, 1,
-                        ignored -> cancelled.incrementAndGet()));
+                        ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertTrue(visual.interceptSwipe(up, host, screen, true, 1,
-                        ignored -> cancelled.incrementAndGet()));
+                        ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertEquals("No duplicate child cancellation/action", 1, cancelled.get());
             } finally {
                 down.recycle();
@@ -200,10 +200,10 @@ public final class WenVisualMotionInstrumentedTest {
             MotionEvent move = touch(MotionEvent.ACTION_MOVE, 650f, 550f);
             try {
                 assertFalse(visual.interceptSwipe(down, host, screen,
-                        true, 1, ignored -> cancelled.incrementAndGet()));
+                        true, 1, ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertFalse("Swipe over an EditText must leave financial input alone",
                         visual.interceptSwipe(move, host, screen,
-                                true, 1, ignored -> cancelled.incrementAndGet()));
+                                true, 1, ignored -> cancelled.incrementAndGet(), target -> new FrameLayout(context)));
                 assertEquals(0, cancelled.get());
             } finally {
                 down.recycle();
