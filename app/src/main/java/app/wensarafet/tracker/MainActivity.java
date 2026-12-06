@@ -3810,7 +3810,7 @@ public final class MainActivity extends Activity {
         LinearLayout body=Ui.column(this);
         body.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,32));
 
-        body.addView(Ui.text(this,"كل تغيير موثّق مع قبل وبعد. التراجع متاح فقط لحالات بسيطة لا تهدد الحسابات أو الديون. الأحداث القديمة التي لم تحفظ تفاصيلها لا يمكن استعادتها بالتخمين.",
+        body.addView(Ui.text(this,"التغييرات الجديدة تُحفظ كوحدة مالية مترابطة يمكن التراجع عنها وإعادتها عندما تكون آمنة. الأحداث القديمة التي لا تحتوي على بيانات كافية تبقى للعرض فقط.",
                 12,Ui.MUTED,false),fieldWrapParams());
 
         LinearLayout tools=Ui.row(this);
@@ -3828,8 +3828,8 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams toolParams=new LinearLayout.LayoutParams(0,Ui.dp(this,48),1);
         toolParams.setMargins(0,0,Ui.dp(this,6),0);
         tools.addView(search,toolParams);
-        String[] filters={"الكل","العمليات","حركات الدين","الحسابات","التصنيفات","أجزاء العمليات"};
-        String[] tables={"","transactions","debt_movements","accounts","categories","transaction_splits"};
+        String[] filters={"الكل","إجراءات التراجع والاستعادة","العمليات","حركات الدين","الحسابات","التصنيفات","أجزاء العمليات"};
+        String[] tables={"","undo_group","transactions","debt_movements","accounts","categories","transaction_splits"};
         String currentFilter="الكل";
         for(int i=0;i<tables.length;i++)if(tables[i].equals(selectedTable))currentFilter=filters[i];
         Button filter=actionButton("≡ "+currentFilter,false);
@@ -3876,8 +3876,8 @@ public final class MainActivity extends Activity {
                     14,Ui.MUTED,false),fieldWrapParams());
 
         for(FinanceDbHelper.AuditEntry entry:events) {
-            String title=AuditPresentation.title(entry.action,entry.table,entry.before,entry.after);
-            List<String> details=AuditPresentation.details(entry.action,entry.before,entry.after,
+            String title="undo_group".equals(entry.table)?("GROUP_UNDO".equals(entry.action)?"تم التراجع: ":"GROUP_REDO".equals(entry.action)?"تمت إعادة التنفيذ: ":"")+entry.after:AuditPresentation.title(entry.action,entry.table,entry.before,entry.after);
+            List<String> details=entry.grouped?db.auditGroupDetails(entry.id):AuditPresentation.details(entry.action,entry.before,entry.after,
                     accounts,categories,currencies,debtNames,debtCurrencies,personNames);
             LinearLayout card=Ui.column(this);
             card.setPadding(Ui.dp(this,14),Ui.dp(this,9),Ui.dp(this,14),Ui.dp(this,9));
@@ -3890,7 +3890,7 @@ public final class MainActivity extends Activity {
             card.addView(Ui.text(this,when+"  •  حدث #"+entry.id+"  •  سجل #"+entry.recordId,
                     11,Ui.MUTED,false),fieldWrapParams());
 
-            for(int i=0;i<Math.min(2,details.size());i++)
+            for(int i=0;i<Math.min(3,details.size());i++)
                 card.addView(Ui.text(this,details.get(i),13,Ui.TEXT,false),fieldWrapParams());
 
             TextView more=Ui.text(this,
@@ -3921,28 +3921,42 @@ public final class MainActivity extends Activity {
             Button detailsButton=miniButton("التفاصيل");
             detailsButton.setOnClickListener(v->card.performClick());
             actions.addView(detailsButton,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
-            if(entry.undoable && "transactions".equals(entry.table)) {
+            if(entry.grouped){
+                boolean redo=entry.redoable;
+                if(entry.blockedReason!=null){
+                    card.addView(Ui.text(this,entry.blockedReason,11,Ui.MUTED,false),fieldWrapParams());
+                }else if(entry.undoable||redo){
+                    Button undo=miniButton(redo?"إعادة التنفيذ":"تراجع");
+                    undo.setOnClickListener(v->new AlertDialog.Builder(this)
+                            .setTitle(redo?"إعادة تنفيذ هذا التغيير؟":"التراجع عن هذا التغيير؟")
+                            .setMessage("ستُطبق العملية كوحدة مالية واحدة، بعد التحقق من جميع البيانات والحسابات والديون المرتبطة بها.")
+                            .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
+                                try{db.replayAuditGroup(entry.id,redo);
+                                    Toast.makeText(this,redo?"تمت إعادة التنفيذ":"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
+                                    showAuditHistory(safePage,query,selectedTable);
+                                }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+                            }).show());
+                    actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+                }
+            }else if(entry.undoable && "transactions".equals(entry.table)) {
                 boolean deleted="DELETE".equals(entry.action);
-                boolean added="ADD".equals(entry.action)||"RESTORE".equals(entry.action);
-                Button undo=miniButton(deleted?"استرجاع":added?"تراجع عن الإضافة":"تراجع");
+                Button undo=miniButton(deleted?"استرجاع":"تراجع");
                 undo.setOnClickListener(v->new AlertDialog.Builder(this)
-                    .setTitle(deleted?"استرجاع العملية المحذوفة؟":added?"التراجع عن إضافة العملية؟":"تراجع عن التصنيف؟")
+                    .setTitle(deleted?"استرجاع العملية المحذوفة؟":"تراجع عن التصنيف؟")
                     .setMessage(deleted?"ستُسترجع العملية والرصيد داخل معاملة واحدة بعد فحص السلامة.":
-                            added?"ستُعكس العملية المالية ويُحفظ سجل لاسترجاعها، إذا كان ذلك آمنًا للرصيد.":"سيُعاد التصنيف السابق دون إعادة الخصم أو الإضافة للرصيد.")
+                            "سيُعاد التصنيف السابق دون إعادة الخصم أو الإضافة للرصيد.")
                     .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
                         try{
                             if(deleted)db.undoDeletedSimpleTransaction(entry.id);
-                            else if(added)db.undoAddedSimpleTransaction(entry.id);
                             else db.undoLatestSimpleCategoryChange(entry.id);
                             Toast.makeText(this,"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
                             showAuditHistory(safePage,query,selectedTable);
-                        }catch(Exception error){
-                            Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
-                        }
+                        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
                     }).show());
                 actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
             }else{
-                card.addView(Ui.text(this,entry.undone?"تم التراجع عن هذا الحدث":
+                card.addView(Ui.text(this,entry.partOfGroup?"جزء من إجراء مالي مترابط؛ استخدم بطاقة الإجراء للتراجع أو إعادة التنفيذ.":
+                        entry.undone?"تم التراجع عن هذا الحدث":
                         "التراجع غير متاح لهذا الحدث: قد تكون البيانات غير مكتملة أو توجد حركات مرتبطة أو تغييرات أحدث.",
                         11,Ui.MUTED,false),fieldWrapParams());
             }
