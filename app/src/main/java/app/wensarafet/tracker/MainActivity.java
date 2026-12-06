@@ -78,6 +78,31 @@ public final class MainActivity extends Activity {
     private String pendingNotificationType;
     private FrameLayout screenHost;
     private View activeScreen;
+    // Read-only rendering of an adjacent primary page. Never commit navigation
+    // state or trigger notifications while the gesture is being previewed.
+    private boolean buildingSwipePreview;
+    private View swipePreviewPage;
+
+    private View renderSwipePreview(int tab){
+        if(buildingSwipePreview||db==null||lockScreenVisible||activationScreenVisible
+                ||subScreenVisible||addScreenVisible||!startupResolved
+                ||(AppLockManager.enabled(this)&&!authenticated))return null;
+        int savedTab=currentTab;
+        boolean savedTransactions=transactionsTab,savedAdd=addScreenVisible,
+                savedSub=subScreenVisible,savedLock=lockScreenVisible;
+        buildingSwipePreview=true;swipePreviewPage=null;
+        try{
+            if(tab==TAB_HOME)showMain(false);
+            else if(tab==TAB_TRANSACTIONS)showMain(true);
+            else if(tab==TAB_DEBTS)showDebtsScreen(FinanceRules.DEBT_RECEIVABLE);
+            else if(tab==TAB_ANALYTICS)showAnalyticsScreen();
+            return swipePreviewPage;
+        }finally{
+            buildingSwipePreview=false;swipePreviewPage=null;
+            currentTab=savedTab;transactionsTab=savedTransactions;
+            addScreenVisible=savedAdd;subScreenVisible=savedSub;lockScreenVisible=savedLock;
+        }
+    }
     private int screenTransitionGeneration;
     // Strictly visual; financial callbacks/SQLite/authentication remain original.
     private final WenScreenVisualMotion visualMotion = new WenScreenVisualMotion(this);
@@ -92,8 +117,10 @@ public final class MainActivity extends Activity {
      */
     @Override public void setContentView(View next) {
         if (next == null) return;
-        WenTouchRipple.bindTree(next);
-        next.post(() -> WenTouchRipple.bindTree(next));
+        if(buildingSwipePreview){
+            swipePreviewPage=next;next.setTag(Boolean.TRUE);return;
+        }
+        WenTouchRipple.bindWindow(next);
         next.setTag(Boolean.TRUE); // Ui.animateScreen avoids a duplicate full-screen animation.
         FrameLayout.LayoutParams match = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -162,7 +189,7 @@ public final class MainActivity extends Activity {
                         startupResolved && db != null && !subScreenVisible
                                 && !addScreenVisible && !lockScreenVisible
                                 && !activationScreenVisible,
-                        currentTab, cancelled -> super.dispatchTouchEvent(cancelled)))
+                        currentTab, cancelled -> super.dispatchTouchEvent(cancelled), this::renderSwipePreview))
             return true;
         return super.dispatchTouchEvent(event);
     }
@@ -418,8 +445,8 @@ public final class MainActivity extends Activity {
         if (AppLockManager.enabled(this) && !authenticated) { showLockScreen(); return; }
         // Recheck after saving, editing, recategorizing or deleting expenses and on
         // reopening the dashboard. A monthly alert is still emitted only once.
-        if (BudgetAlertManager.enabled(this,"ILS") || BudgetAlertManager.enabled(this,"USD") ||
-                BudgetAlertManager.enabled(this,"JOD")) BudgetAlertManager.checkAll(this);
+        if (!buildingSwipePreview && (BudgetAlertManager.enabled(this,"ILS") || BudgetAlertManager.enabled(this,"USD") ||
+                BudgetAlertManager.enabled(this,"JOD"))) BudgetAlertManager.checkAll(this);
         lockScreenVisible = false;
         addScreenVisible = false;
         subScreenVisible = false;
@@ -437,7 +464,7 @@ public final class MainActivity extends Activity {
         // thick transient MIUI/Android scroll indicator. Scrolling still works.
         if (app.wensarafet.glass.WenPremiumLiquidDrawable.supports(
                 Ui.themeIndex(this))) scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout content = showTransactions ? transactionsContent(1000) : homeContent();
+        LinearLayout content = showTransactions ? transactionsContent(buildingSwipePreview?20:1000) : homeContent();
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         mountPrimaryScroll(root, scroll, topBar);
@@ -538,8 +565,10 @@ public final class MainActivity extends Activity {
         });
         setContentView(root);
         Ui.pressAnimation(fab);
-        Ui.animateScreen(root);
-        content.post(() -> Ui.animateChildren(content));
+        if(!buildingSwipePreview){
+            Ui.animateScreen(root);
+            content.post(() -> Ui.animateChildren(content));
+        }
     }
 
     private View mainTopBar() {
@@ -651,14 +680,14 @@ public final class MainActivity extends Activity {
         tx.setTag("wen_intro_nav_1");
         debts.setTag("wen_intro_nav_2");
         analytics.setTag("wen_intro_nav_3");
-        visualMotion.captureOriginalTabs(home, tx, debts, analytics);
+        if(!buildingSwipePreview)visualMotion.captureOriginalTabs(home, tx, debts, analytics);
         for(TextView item:new TextView[]{home,tx,debts,analytics}) {
             LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1);
             navParams.setMargins(Ui.dp(this,4),0,Ui.dp(this,4),0);
             nav.addView(item,navParams);
         }
         // Visual-only; keep every original 1.8.8 tab callback untouched.
-        if (Ui.isUnifiedGlassTheme(this))
+        if (!buildingSwipePreview && Ui.isUnifiedGlassTheme(this))
             NavigationVisualDecorator.install(nav,
                     new TextView[]{home, tx, debts, analytics}, selectedTab);
         return nav;
@@ -2277,7 +2306,8 @@ public final class MainActivity extends Activity {
         View debtNav = bottomNavigation(TAB_DEBTS);
         primaryRoot.addView(debtNav, primaryDockParams());
         bindPrimaryNavigationScroll(scroll,debtTopBar,debtNav);
-        setContentView(primaryRoot); Ui.animateScreen(primaryRoot); content.post(() -> Ui.animateChildren(content));
+        setContentView(primaryRoot);
+        if(!buildingSwipePreview){Ui.animateScreen(primaryRoot);content.post(() -> Ui.animateChildren(content));}
     }
 
     private LinkedHashMap<Long,List<Models.DebtSummary>> groupDebtsByPerson(List<Models.DebtSummary> debts) {
@@ -2728,7 +2758,7 @@ public final class MainActivity extends Activity {
         View analyticsNav = bottomNavigation(TAB_ANALYTICS);
         primaryRoot.addView(analyticsNav, primaryDockParams());
         bindPrimaryNavigationScroll(scroll,analyticsTopBar,analyticsNav);
-        setContentView(primaryRoot); Ui.animateScreen(primaryRoot);
+        setContentView(primaryRoot); if(!buildingSwipePreview)Ui.animateScreen(primaryRoot);
     }
 
     private View monthlyBudgetCard(String currency, long spentMinor) {
