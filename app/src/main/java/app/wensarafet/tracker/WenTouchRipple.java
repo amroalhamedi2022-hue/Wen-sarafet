@@ -18,6 +18,29 @@ import android.widget.EditText;
 /** Foreground only: never replaces glass materials, touch handlers or business actions. */
 final class WenTouchRipple {
     private WenTouchRipple() {}
+    private static final java.util.WeakHashMap<View,Boolean> BOUND_WINDOWS=new java.util.WeakHashMap<>();
+
+    static void bindWindow(View root){
+        if(root==null)return;
+        bindTree(root);
+        if(BOUND_WINDOWS.containsKey(root))return;
+        BOUND_WINDOWS.put(root,Boolean.TRUE);
+        final android.view.ViewTreeObserver.OnGlobalLayoutListener layout=()->bindTree(root);
+        root.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener(){
+            private android.view.ViewTreeObserver observer;
+            private void attach(){
+                observer=root.getViewTreeObserver();
+                if(observer.isAlive())observer.addOnGlobalLayoutListener(layout);
+            }
+            @Override public void onViewAttachedToWindow(View v){attach();bindTree(v);}
+            @Override public void onViewDetachedFromWindow(View v){
+                if(observer!=null&&observer.isAlive())observer.removeOnGlobalLayoutListener(layout);
+                observer=null;
+            }
+            {if(root.isAttachedToWindow())attach();}
+        });
+    }
+
     static void bindTree(View root) {
         if(root==null)return;
         bind(root);
