@@ -83,6 +83,7 @@ public final class MainActivity extends Activity {
     private boolean buildingSwipePreview;
     private View swipePreviewPage;
 
+    private void showRippleDialog(AlertDialog.Builder builder){ showRippleDialog(builder.create()); }
     private void showRippleDialog(android.app.Dialog dialog){
         dialog.show();
         if(dialog.getWindow()!=null)WenTouchRipple.bindWindow(dialog.getWindow().getDecorView());
