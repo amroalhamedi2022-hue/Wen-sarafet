@@ -244,12 +244,13 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     }
     /** Guard shared by the history button and its execution to avoid stale/unsafe Undo. */
     private static final String SAFE_CATEGORY_UNDO_SQL =
-            "AND t.source IN ('MANUAL','CAPTURED') AND t.needs_review=0 " +
+            "AND t.source='MANUAL' AND t.needs_review=0 " +
             "AND t.destination_amount_minor IS NULL AND t.exchange_rate IS NULL " +
             "AND t.exchange_rate_source IS NULL AND t.exchange_rate_checked_at IS NULL " +
             "AND t.debt_person_id IS NULL AND t.debt_direction IS NULL " +
             "AND NOT EXISTS(SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id=t.id) " +
             "AND NOT EXISTS(SELECT 1 FROM debt_movements dm WHERE dm.transaction_id=t.id) " +
+            "AND NOT EXISTS(SELECT 1 FROM capture_inbox ci WHERE ci.transaction_id=t.id) " +
             "AND EXISTS(SELECT 1 FROM categories oldcat " +
             "WHERE oldcat.id=h.previous_category_id AND oldcat.kind=t.type) " +
             "AND EXISTS(SELECT 1 FROM categories newcat " +
@@ -1421,10 +1422,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         List<Models.Transaction> result = new ArrayList<>();
         Models.CaptureItem item = getCapture(captureId);
         if (item == null || item.amountMinor == null || item.amountMinor <= 0 || item.currency == null
-                || !isCapturePending(captureId) || sourceId == destinationId
-                || findProviderAccount(item.provider,item.currency) != destinationId) return result;
+                || !isCapturePending(captureId) || sourceId == destinationId) return result;
+        long providerAccount=findProviderAccount(item.provider,item.currency);
+        boolean debitAlreadyPosted=providerAccount==destinationId;
+        if(!debitAlreadyPosted&&providerAccount!=sourceId)return result;
+        String counterpartType=debitAlreadyPosted?FinanceRules.EXPENSE:FinanceRules.INCOME;
+        long counterpartAccount=debitAlreadyPosted?sourceId:destinationId;
         String sql = "SELECT DISTINCT t.id FROM transactions t JOIN capture_inbox c ON c.transaction_id=t.id " +
-                "WHERE t.source='CAPTURED' AND t.type='EXPENSE' AND t.account_id=? AND t.currency=? " +
+                "WHERE t.source='CAPTURED' AND t.type=? AND t.account_id=? AND t.currency=? " +
                 "AND t.amount_minor=? AND t.created_at BETWEEN ? AND ? AND t.needs_review=1 " +
                 "AND t.category_id IS NULL AND t.special_kind IS NULL AND t.destination_account_id IS NULL " +
                 "AND t.affects_balance=1 AND t.base_affects_balance=1 " +
@@ -1433,7 +1438,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "AND NOT EXISTS(SELECT 1 FROM debt_movements dm WHERE dm.transaction_id=t.id) " +
                 "AND (SELECT COUNT(*) FROM capture_inbox ci WHERE ci.transaction_id=t.id)=1 " +
                 "ORDER BY t.created_at DESC,t.id DESC";
-        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{String.valueOf(sourceId),item.currency,
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{counterpartType,String.valueOf(counterpartAccount),item.currency,
                 String.valueOf(item.amountMinor),String.valueOf(item.receivedAt-TRANSFER_MATCH_WINDOW),
                 String.valueOf(item.receivedAt+TRANSFER_MATCH_WINDOW),item.provider})) {
             while(c.moveToNext()) {
@@ -1460,17 +1465,23 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             // Existing transfer rows have a single magnitude for both legs.
             // Do not silently normalize a provider balance discrepancy.
             if(postedBalanceImpact(writable,existingId)!=item.amountMinor)
-                throw new IllegalArgumentException("أثر الخصم المسجل يختلف عن مبلغ الحوالة؛ راجع رصيد البنك قبل الربط");
-            long destinationAfter=Math.addExact(to.balanceMinor,item.amountMinor);
-            if(item.balanceMinor!=null && item.balanceMinor!=destinationAfter)
-                throw new IllegalArgumentException("رصيد الرسالة يختلف عن الرصيد المتوقع؛ راجع حساب الاستلام قبل الربط");
+                throw new IllegalArgumentException("الأثر المسجل يختلف عن مبلغ الحوالة؛ راجع الرصيد قبل الربط");
+            Models.Transaction existing=getTransactionById(existingId);
+            if(existing==null)throw new IllegalArgumentException("العملية غير موجودة");
+            boolean debitAlreadyPosted=FinanceRules.EXPENSE.equals(existing.type);
+            long pendingAccount=debitAlreadyPosted?destinationId:sourceId;
+            long delta=debitAlreadyPosted?item.amountMinor:-item.amountMinor;
+            long pendingBalance=debitAlreadyPosted?to.balanceMinor:from.balanceMinor;
+            long expected=NonNegativeBalanceRules.afterDelta(pendingBalance,delta);
+            if(item.balanceMinor!=null&&item.balanceMinor!=expected)
+                throw new IllegalArgumentException("رصيد الرسالة يختلف عن الرصيد المتوقع؛ راجع الحساب قبل الربط");
             ContentValues update=new ContentValues();
-            update.put("type",FinanceRules.TRANSFER);update.put("destination_account_id",destinationId);
-            update.put("needs_review",0);
+            update.put("type",FinanceRules.TRANSFER);update.put("account_id",sourceId);
+            update.put("destination_account_id",destinationId);update.put("needs_review",0);
             if(writable.update("transactions",update,"id=?",new String[]{String.valueOf(existingId)})!=1)
                 throw new IllegalStateException("تعذّر ربط الحوالة");
-            // The bank leg has already posted; only credit the receiving account.
-            adjustBalance(writable,destinationId,item.amountMinor);
+            // Only the leg that has not yet been posted may affect cash.
+            adjustBalance(writable,pendingAccount,delta);
             ContentValues done=new ContentValues();done.put("status","IMPORTED");done.put("transaction_id",existingId);
             if(writable.update("capture_inbox",done,"id=? AND status='PENDING'",new String[]{String.valueOf(captureId)})!=1)
                 throw new IllegalStateException("الرسالة لم تعد معلقة");
@@ -1478,6 +1489,78 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         } finally {
             writable.endTransaction();BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);
         }
+    }
+
+    /** Suggest, never automatically combine, two already-posted receipt legs. */
+    private static final String PLAIN_CAPTURE_LEG =
+            "t.source='CAPTURED' AND t.needs_review=1 AND t.category_id IS NULL "+
+            "AND t.special_kind IS NULL AND t.destination_account_id IS NULL "+
+            "AND t.destination_amount_minor IS NULL AND t.exchange_rate IS NULL "+
+            "AND t.debt_person_id IS NULL AND t.debt_direction IS NULL "+
+            "AND t.affects_balance=1 AND t.base_affects_balance=1 "+
+            "AND NOT EXISTS(SELECT 1 FROM debt_movements dm WHERE dm.transaction_id=t.id) "+
+            "AND NOT EXISTS(SELECT 1 FROM transaction_splits sp WHERE sp.transaction_id=t.id) "+
+            "AND (SELECT COUNT(*) FROM capture_inbox ci WHERE ci.transaction_id=t.id)=1 ";
+
+    public List<Models.Transaction> postedTransferCandidates(long transactionId,long sourceId,long destinationId){
+        List<Models.Transaction> result=new ArrayList<>();
+        if(sourceId==destinationId)return result;
+        Models.Transaction first=getTransactionById(transactionId);
+        if(first==null||first.amountMinor<=0)return result;
+        boolean expense=FinanceRules.EXPENSE.equals(first.type);
+        if(!expense&&!FinanceRules.INCOME.equals(first.type))return result;
+        if(first.accountId!=(expense?sourceId:destinationId))return result;
+        String provider;
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT c.provider FROM transactions t JOIN capture_inbox c ON c.transaction_id=t.id "+
+                "WHERE t.id=? AND "+PLAIN_CAPTURE_LEG+"AND c.status='IMPORTED'",
+                new String[]{String.valueOf(transactionId)})){
+            if(!c.moveToFirst())return result;provider=c.getString(0);
+        }
+        String sql="SELECT t.id FROM transactions t JOIN capture_inbox c ON c.transaction_id=t.id "+
+                "WHERE t.id<>? AND "+PLAIN_CAPTURE_LEG+"AND t.type=? AND t.account_id=? AND t.currency=? AND t.amount_minor=? "+
+                "AND t.created_at BETWEEN ? AND ? AND c.provider<>? AND c.status='IMPORTED' ORDER BY t.created_at DESC,t.id DESC";
+        try(Cursor c=getReadableDatabase().rawQuery(sql,new String[]{String.valueOf(transactionId),
+                expense?FinanceRules.INCOME:FinanceRules.EXPENSE,String.valueOf(expense?destinationId:sourceId),
+                first.currency,String.valueOf(first.amountMinor),String.valueOf(first.createdAt-TRANSFER_MATCH_WINDOW),
+                String.valueOf(first.createdAt+TRANSFER_MATCH_WINDOW),provider})){
+            while(c.moveToNext()){
+                Models.Transaction tx=getTransactionById(c.getLong(0));if(tx!=null)result.add(tx);
+            }
+        }
+        return result;
+    }
+
+    public long linkPostedTransfer(long transactionId,long sourceId,long destinationId,long otherId){
+        SQLiteDatabase writable=getWritableDatabase();writable.beginTransaction();
+        try{
+            long journalGroup=UndoJournal.begin(writable,"ربط طرفي حوالة مسجلين");
+            boolean eligible=false;
+            for(Models.Transaction tx:postedTransferCandidates(transactionId,sourceId,destinationId))
+                if(tx.id==otherId)eligible=true;
+            if(!eligible)throw new IllegalArgumentException("إحدى الحوالتين تغيّرت؛ أعد المراجعة");
+            Models.Transaction first=getTransactionById(transactionId),other=getTransactionById(otherId);
+            Models.Transaction debit=FinanceRules.EXPENSE.equals(first.type)?first:other;
+            Models.Transaction credit=debit==first?other:first;
+            if(postedBalanceImpact(writable,debit.id)!=debit.amountMinor||
+                    postedBalanceImpact(writable,credit.id)!=credit.amountMinor)
+                throw new IllegalArgumentException("أحد الأثرين المسجلين يختلف عن مبلغ الحوالة؛ راجع الرصيد قبل الربط");
+            Models.Account source=getAccount(sourceId),destination=getAccount(destinationId);
+            if(source==null||destination==null||!isActiveAccount(writable,sourceId)||!isActiveAccount(writable,destinationId)
+                    ||!debit.currency.equals(source.currency)||!debit.currency.equals(destination.currency))
+                throw new IllegalArgumentException("الحسابان غير صالحين");
+            ContentValues v=new ContentValues();v.put("type",FinanceRules.TRANSFER);
+            v.put("destination_account_id",destinationId);v.put("needs_review",0);
+            if(writable.update("transactions",v,"id=?",new String[]{String.valueOf(debit.id)})!=1)
+                throw new IllegalStateException("تعذّر ربط التحويل");
+            v.clear();v.put("transaction_id",debit.id);
+            if(writable.update("capture_inbox",v,"transaction_id=? AND status='IMPORTED'",new String[]{String.valueOf(credit.id)})!=1)
+                throw new IllegalStateException("تعذّر ربط الرسالة المستلمة");
+            // Both account postings already exist. Only collapse the two
+            // unclassified records after explicit confirmation; never alter cash.
+            if(writable.delete("transactions","id=?",new String[]{String.valueOf(credit.id)})!=1)
+                throw new IllegalStateException("تعذّر ربط السجل الثاني");
+            UndoJournal.finish(writable,journalGroup);writable.setTransactionSuccessful();return debit.id;
+        }finally{writable.endTransaction();BalanceWidgetProvider.updateAll(appContext);BudgetAlertManager.checkAll(appContext);}
     }
 
     public List<Models.Transaction> existingTransferCandidates(long captureId) {
@@ -1745,8 +1828,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                     throw new IllegalArgumentException("التحويل متعدد العملات: احذفه بعد التأكد وأضف تحويلًا جديدًا لتغيير المبلغ أو الحسابات");
             }
             long oldBalanceImpact = postedBalanceImpact(writable, transactionId);
+            boolean preserveCapturedPosting=false;
+            if(oldType.equals(newType)&&oldSourceId==sourceId&&oldDestinationId==null&&destinationId==null){
+                try(Cursor captured=writable.rawQuery("SELECT source FROM transactions WHERE id=?",new String[]{String.valueOf(transactionId)})){
+                    preserveCapturedPosting=captured.moveToFirst()&&"CAPTURED".equals(captured.getString(0));
+                }
+            }
             ensureDebtOpeningCanBeRemoved(writable, transactionId);
-            if (affectsBalance) reverseBalanceEffect(writable, oldType, oldBalanceImpact, oldSourceId, oldDestinationId);
+            if (affectsBalance&&!preserveCapturedPosting) reverseBalanceEffect(writable, oldType, oldBalanceImpact, oldSourceId, oldDestinationId);
             List<Long> affectedDebts = removeDebtMovementsForTransaction(writable, transactionId);
             // A fully repaid debt must reopen before a revised PAYMENT can be allocated to it.
             for (Long debtId : affectedDebts) recomputeDebt(writable, debtId);
@@ -1755,8 +1844,8 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             if (destinationId == null) cv.putNull("destination_account_id"); else cv.put("destination_account_id", destinationId);
             if (categoryId == null) cv.putNull("category_id"); else cv.put("category_id", categoryId);
             cv.putNull("special_kind"); cv.putNull("debt_person_id"); cv.putNull("debt_direction");
-            cv.put("affects_balance", baseAffectsBalance ? 1 : 0);
-            cv.put("balance_impact_minor", baseAffectsBalance ? amount : 0L);
+            cv.put("affects_balance", (preserveCapturedPosting?affectsBalance:baseAffectsBalance)?1:0);
+            cv.put("balance_impact_minor", preserveCapturedPosting?(affectsBalance?oldBalanceImpact:0L):(baseAffectsBalance?amount:0L));
             cv.put("needs_review", 0);
             writable.update("transactions", cv, "id=?", new String[]{String.valueOf(transactionId)});
             if (splits != null) for (Models.SplitInput split : splits) {
@@ -1790,7 +1879,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                             split.amountMinor, System.currentTimeMillis(), "سداد من عملية مقسمة");
                 }
             }
-            if (baseAffectsBalance) {
+            if (baseAffectsBalance&&!preserveCapturedPosting) {
                 applyBalanceEffect(writable, newType, amount, sourceId, destinationId);
             }
             for (Long debtId : affectedDebts) recomputeDebt(writable, debtId);

@@ -339,6 +339,13 @@ final class UndoJournal {
             // Recheck the resulting row images and relations before committing.
             for(Row r:p.rows.values())if(!Objects.equals(r.desired(redo),current(db,r.table,r.id)))
                 throw new IllegalStateException("فشل التحقق من الاستعادة؛ أُلغيت جميع التغييرات");
+            Set<Long> txs=new LinkedHashSet<>(),debts=new LinkedHashSet<>();collectParents(p.rows,txs,debts);
+            for(long id:txs){
+                checkChildren(db,p.rows,table("transaction_splits"),"transaction_id",id,!redo);
+                checkChildren(db,p.rows,table("debt_movements"),"transaction_id",id,!redo);
+                checkChildren(db,p.rows,table("capture_inbox"),"transaction_id",id,!redo);
+            }
+            for(long id:debts)checkChildren(db,p.rows,table("debt_movements"),"debt_id",id,!redo);
             try(Cursor c=db.rawQuery("PRAGMA foreign_key_check",null)){
                 if(c.moveToFirst())throw new IllegalStateException("تعارض العلاقات المالية؛ أُلغيت الاستعادة");
             }

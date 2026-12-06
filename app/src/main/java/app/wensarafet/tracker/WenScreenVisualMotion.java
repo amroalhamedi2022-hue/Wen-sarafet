@@ -217,6 +217,7 @@ public final class WenScreenVisualMotion {
         if(previous!=null){previous.animate().cancel();clearOptics(previous);}
         if(!targetPrimary&&!hasFabTransition()){committedProgress=0f;return false;}
         if (!animate()) {
+            committedProgress=0f;
             if (fabOpening) currentIsFabPage = true;
             else if (targetPrimary) currentIsFabPage = false;
             fabOpening = false;
@@ -251,6 +252,7 @@ public final class WenScreenVisualMotion {
                 ? Integer.compare(tab, lastPrimaryTab) : 0;
         lastPrimaryTab = tab;
         if(direction==0||previous==null||host.getWidth()==0){
+            committedProgress=0f;
             showImmediately(host,previous,next);
             return true;
         }
