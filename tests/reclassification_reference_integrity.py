@@ -22,7 +22,7 @@ for expression in (
 ):
     assert expression in method, expression
 assert method.index("requireCategoryForType(writable, categoryId, newType)") < method.index(
-    "if (affectsBalance) reverseBalanceEffect")
+    "if (affectsBalance&&!preserveCapturedPosting) reverseBalanceEffect")
 
 def java_literal(s):
     return "".join(json.loads(value) for value in re.findall(r'"(?:\\.|[^"\\])*"',s))

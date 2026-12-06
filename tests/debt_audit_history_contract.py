@@ -10,7 +10,7 @@ finance=(ROOT/"app/src/main/java/app/wensarafet/tracker/FinanceDbHelper.java").r
 ui=(ROOT/"app/src/main/java/app/wensarafet/tracker/MainActivity.java").read_text(encoding="utf-8")
 presentation=(ROOT/"app/src/main/java/app/wensarafet/tracker/AuditPresentation.java").read_text(encoding="utf-8")
 
-assert "DB_VERSION = 15" in finance
+assert "DB_VERSION = 16" in finance
 assert "if (oldVersion < 15)" in finance
 new_migration=finance.split("if (oldVersion < 15)",1)[1].split("private static void backfillLegacyPostedBalanceImpact",1)[0]
 assert "recreateAuditTriggers(db)" in new_migration

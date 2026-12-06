@@ -89,7 +89,7 @@ paths={
 "public long addTransaction(":["balance_impact_minor", "applyBalanceEffect"],
 "public long addDebtTransaction(":["boolean affectsBalance = baseAffectsBalance", "balance_impact_minor"],
 "public void reclassifyTransaction(":["postedBalanceImpact(writable, transactionId)", 'cv.put("balance_impact_minor"'],
-"public void reclassifyTransactionAsDebt(":["postedBalanceImpact(writable, transactionId)", "boolean actualMoney = baseAffects", "balance_impact_minor"],
+"public void reclassifyTransactionAsDebt(":["postedBalanceImpact(writable, transactionId)", 'values.put("affects_balance", affectsBalance ? 1 : 0)', "balance_impact_minor"],
 "public void updateDebtTransaction(":["postedBalanceImpact(writable, transactionId)", "baseAffects ? amountMinor : 0L"],
 "public void editSimpleManualTransaction(":["postedBalanceImpact(writable,transactionId)", "postedBalanceDelta", "balance_impact_minor"],
 "public void deleteTransaction(":["postedBalanceImpact(writable, transactionId)", "balance_impact_minor"],
@@ -109,8 +109,8 @@ for start,required in paths.items():
 
 debt_reclassify=src.split("public void reclassifyTransactionAsDebt(",1)[1].split(
     "public void updateDebtTransaction(",1)[0]
-assert "BalanceReclassificationRules.netDelta(type, oldImpact, newImpact)" in debt_reclassify
-assert "if (netBalanceDelta != 0L) adjustBalance" in debt_reclassify
+assert 'values.put("balance_impact_minor", oldImpact)' in debt_reclassify
+assert "adjustBalance(" not in debt_reclassify
 assert "reverseBalanceEffect(" not in debt_reclassify
 assert "applyBalanceEffect(" not in debt_reclassify
 

@@ -68,6 +68,8 @@ conn.executescript('''
  action TEXT, previous TEXT,current TEXT, created_at INTEGER,undone INTEGER,
  previous_category_id INTEGER,current_category_id INTEGER,previous_type TEXT,current_type TEXT,
  previous_account_id INTEGER,current_account_id INTEGER,previous_amount_minor INTEGER,current_amount_minor INTEGER);
+ CREATE TABLE undo_groups(audit_id INTEGER,applied INTEGER);
+ CREATE TABLE undo_ranges(first_id INTEGER,last_id INTEGER);
  CREATE TABLE categories(id INTEGER PRIMARY KEY,kind TEXT);
  CREATE TABLE transaction_splits(transaction_id INTEGER);
  CREATE TABLE debt_movements(transaction_id INTEGER);
@@ -82,6 +84,9 @@ def undoable():
     result=conn.execute(history_sql, ('','', '', '%','%','%','%',30,0)).fetchone()
     return result[7]
 assert undoable() == 1
+conn.execute('INSERT INTO undo_ranges VALUES(1,1)')
+assert undoable() == 0, 'group members must not replay independently'
+conn.execute('DELETE FROM undo_ranges')
 cases=[
   ('captured source',"UPDATE transactions SET source='CAPTURED' WHERE id=91","UPDATE transactions SET source='MANUAL' WHERE id=91"),
   ('under review',"UPDATE transactions SET needs_review=1 WHERE id=91","UPDATE transactions SET needs_review=0 WHERE id=91"),
@@ -99,7 +104,7 @@ for title,change,reset in cases:
 
 undo = SRC.split('public void undoLatestSimpleCategoryChange(long auditId) {',1)[1].split('    /** Deletion is permanent',1)[0]
 assert undo.index('writable.beginTransaction()') < undo.index('writable.rawQuery(')
-assert undo.index('reclassifyTransaction(') < undo.index('writable.update("change_history"')
+assert undo.index('writable.update("transactions",category') < undo.index('writable.update("change_history"')
 assert undo.index('writable.update("change_history"') < undo.index('writable.setTransactionSuccessful()')
 assert 'writable.endTransaction();' in undo
 assert 'if(writable.update("change_history",cv,"id=? AND undone=0"' in undo

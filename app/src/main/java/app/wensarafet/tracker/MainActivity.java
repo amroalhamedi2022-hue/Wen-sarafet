@@ -78,6 +78,37 @@ public final class MainActivity extends Activity {
     private String pendingNotificationType;
     private FrameLayout screenHost;
     private View activeScreen;
+    // Read-only rendering of an adjacent primary page. Never commit navigation
+    // state or trigger notifications while the gesture is being previewed.
+    private boolean buildingSwipePreview;
+    private View swipePreviewPage;
+
+    private void showRippleDialog(AlertDialog.Builder builder){ showRippleDialog(builder.create()); }
+    private void showRippleDialog(android.app.Dialog dialog){
+        dialog.show();
+        if(dialog.getWindow()!=null)WenTouchRipple.bindWindow(dialog.getWindow().getDecorView());
+    }
+
+    private View renderSwipePreview(int tab){
+        if(buildingSwipePreview||db==null||lockScreenVisible||activationScreenVisible
+                ||subScreenVisible||addScreenVisible||!startupResolved
+                ||(AppLockManager.enabled(this)&&!authenticated))return null;
+        int savedTab=currentTab;
+        boolean savedTransactions=transactionsTab,savedAdd=addScreenVisible,
+                savedSub=subScreenVisible,savedLock=lockScreenVisible;
+        buildingSwipePreview=true;swipePreviewPage=null;
+        try{
+            if(tab==TAB_HOME)showMain(false);
+            else if(tab==TAB_TRANSACTIONS)showMain(true);
+            else if(tab==TAB_DEBTS)showDebtsScreen(FinanceRules.DEBT_RECEIVABLE);
+            else if(tab==TAB_ANALYTICS)showAnalyticsScreen();
+            return swipePreviewPage;
+        }finally{
+            buildingSwipePreview=false;swipePreviewPage=null;
+            currentTab=savedTab;transactionsTab=savedTransactions;
+            addScreenVisible=savedAdd;subScreenVisible=savedSub;lockScreenVisible=savedLock;
+        }
+    }
     private int screenTransitionGeneration;
     // Strictly visual; financial callbacks/SQLite/authentication remain original.
     private final WenScreenVisualMotion visualMotion = new WenScreenVisualMotion(this);
@@ -92,6 +123,10 @@ public final class MainActivity extends Activity {
      */
     @Override public void setContentView(View next) {
         if (next == null) return;
+        if(buildingSwipePreview){
+            swipePreviewPage=next;next.setTag(Boolean.TRUE);return;
+        }
+        WenTouchRipple.bindWindow(next);
         next.setTag(Boolean.TRUE); // Ui.animateScreen avoids a duplicate full-screen animation.
         FrameLayout.LayoutParams match = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -101,8 +136,7 @@ public final class MainActivity extends Activity {
             super.setContentView(screenHost);
             screenHost.addView(next, match);
             activeScreen = next;
-            if ((Ui.isLiquidTheme(this) || visualMotion.hasFabTransition())
-                    && visualMotion.transition(screenHost, null, next,
+            if (visualMotion.transition(screenHost, null, next,
                             startupResolved && db != null && !addScreenVisible
                                     && !subScreenVisible && !lockScreenVisible
                                     && !activationScreenVisible, currentTab)) return;
@@ -126,8 +160,7 @@ public final class MainActivity extends Activity {
         activeScreen = next;
         // Only the VIEW transition is replaced for opt-in Liquid designs.
         // If disabled or on a protected screen, the original path remains.
-        if ((Ui.isLiquidTheme(this) || visualMotion.hasFabTransition())
-                && visualMotion.transition(screenHost, previous, next,
+        if (visualMotion.transition(screenHost, previous, next,
                         startupResolved && db != null && !addScreenVisible
                                 && !subScreenVisible && !lockScreenVisible
                                 && !activationScreenVisible, currentTab)) return;
@@ -158,12 +191,11 @@ public final class MainActivity extends Activity {
     // Visual swipe dispatch is opt-in and never handles a financial action.
     // It routes only through the four ORIGINAL tab TextView click listeners.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
-        if (Ui.isLiquidTheme(this)
-                && visualMotion.interceptSwipe(event, screenHost, activeScreen,
+        if (visualMotion.interceptSwipe(event, screenHost, activeScreen,
                         startupResolved && db != null && !subScreenVisible
                                 && !addScreenVisible && !lockScreenVisible
                                 && !activationScreenVisible,
-                        currentTab, cancelled -> super.dispatchTouchEvent(cancelled)))
+                        currentTab, cancelled -> super.dispatchTouchEvent(cancelled), this::renderSwipePreview))
             return true;
         return super.dispatchTouchEvent(event);
     }
@@ -376,7 +408,7 @@ public final class MainActivity extends Activity {
             Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                     .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, "Wen-Sarafet-" + date + ".wsb");
             startActivityForResult(create, CREATE_BACKUP);
-        })); dialog.show();
+        })); showRippleDialog(dialog);
     }
 
     private void showRestoreBackupDialog(Uri uri) {
@@ -400,7 +432,7 @@ public final class MainActivity extends Activity {
                 db = new FinanceDbHelper(this); db.getAccounts();
                 Toast.makeText(this, "فشلت الاستعادة: تأكد من الملف وكلمة السر", Toast.LENGTH_LONG).show();
             } finally { Arrays.fill(secret, '\0'); }
-        })); dialog.show();
+        })); showRippleDialog(dialog);
     }
 
     @Override public void onBackPressed() {
@@ -419,8 +451,8 @@ public final class MainActivity extends Activity {
         if (AppLockManager.enabled(this) && !authenticated) { showLockScreen(); return; }
         // Recheck after saving, editing, recategorizing or deleting expenses and on
         // reopening the dashboard. A monthly alert is still emitted only once.
-        if (BudgetAlertManager.enabled(this,"ILS") || BudgetAlertManager.enabled(this,"USD") ||
-                BudgetAlertManager.enabled(this,"JOD")) BudgetAlertManager.checkAll(this);
+        if (!buildingSwipePreview && (BudgetAlertManager.enabled(this,"ILS") || BudgetAlertManager.enabled(this,"USD") ||
+                BudgetAlertManager.enabled(this,"JOD"))) BudgetAlertManager.checkAll(this);
         lockScreenVisible = false;
         addScreenVisible = false;
         subScreenVisible = false;
@@ -438,7 +470,7 @@ public final class MainActivity extends Activity {
         // thick transient MIUI/Android scroll indicator. Scrolling still works.
         if (app.wensarafet.glass.WenPremiumLiquidDrawable.supports(
                 Ui.themeIndex(this))) scroll.setVerticalScrollBarEnabled(false);
-        LinearLayout content = showTransactions ? transactionsContent(1000) : homeContent();
+        LinearLayout content = showTransactions ? transactionsContent(buildingSwipePreview?20:1000) : homeContent();
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         mountPrimaryScroll(root, scroll, topBar);
@@ -539,8 +571,10 @@ public final class MainActivity extends Activity {
         });
         setContentView(root);
         Ui.pressAnimation(fab);
-        Ui.animateScreen(root);
-        content.post(() -> Ui.animateChildren(content));
+        if(!buildingSwipePreview){
+            Ui.animateScreen(root);
+            content.post(() -> Ui.animateChildren(content));
+        }
     }
 
     private View mainTopBar() {
@@ -652,7 +686,7 @@ public final class MainActivity extends Activity {
         tx.setTag("wen_intro_nav_1");
         debts.setTag("wen_intro_nav_2");
         analytics.setTag("wen_intro_nav_3");
-        visualMotion.captureOriginalTabs(home, tx, debts, analytics);
+        if(!buildingSwipePreview)visualMotion.captureOriginalTabs(home, tx, debts, analytics);
         for(TextView item:new TextView[]{home,tx,debts,analytics}) {
             LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(0,ViewGroup.LayoutParams.MATCH_PARENT,1);
             navParams.setMargins(Ui.dp(this,4),0,Ui.dp(this,4),0);
@@ -661,7 +695,7 @@ public final class MainActivity extends Activity {
         // Visual-only; keep every original 1.8.8 tab callback untouched.
         if (Ui.isUnifiedGlassTheme(this))
             NavigationVisualDecorator.install(nav,
-                    new TextView[]{home, tx, debts, analytics}, selectedTab);
+                    new TextView[]{home, tx, debts, analytics}, selectedTab,buildingSwipePreview);
         return nav;
     }
 
@@ -1192,7 +1226,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تفاصيل الحساب")
                 .setView(content).setPositiveButton("إغلاق", null).create();
         edit.setOnClickListener(v -> { dialog.dismiss(); showSetAccountBalanceDialog(current); });
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showSetAccountBalanceDialog(Models.Account account) {
@@ -1213,7 +1247,7 @@ public final class MainActivity extends Activity {
                 showMain(false);
             } catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private View transactionCard(Models.Transaction tx) {
@@ -1337,7 +1371,7 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("إغلاق", null).create();
         edit.setOnClickListener(v -> { dialog.dismiss(); showTransactionEditMenu(tx); });
         delete.setOnClickListener(v -> { dialog.dismiss(); confirmDeleteTransaction(tx); });
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showTransactionEditMenu(Models.Transaction tx) {
@@ -1388,7 +1422,7 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this,error.getMessage()==null?"تعذّر تعديل العملية":error.getMessage(),Toast.LENGTH_LONG).show();
             }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showDebtClassificationDialog(Models.Transaction tx, String specialKind) {
@@ -1414,7 +1448,7 @@ public final class MainActivity extends Activity {
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(FinanceRules.SPECIAL_DEBT.equals(specialKind)?"تصنيف دَين":"تصنيف سداد دين").setView(form).setNegativeButton("إلغاء",null).setPositiveButton("حفظ",null).create();
         dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             try{String direction=receivable.isChecked()?FinanceRules.DEBT_RECEIVABLE:FinanceRules.DEBT_PAYABLE;String actual=debtKindForMoneyDirection(tx.type,direction);db.reclassifyTransactionAsDebt(tx.id,actual,people.get(person.getSelectedItemPosition()).id,direction);dialog.dismiss();Toast.makeText(this,FinanceRules.SPECIAL_DEBT_PAYMENT.equals(actual)?"تم تسجيلها كسداد دين":"تمت إضافتها إلى أصل الدين",Toast.LENGTH_SHORT).show();showMain(transactionsTab);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
-        }));dialog.show();
+        }));showRippleDialog(dialog);
     }
 
     private String debtKindForMoneyDirection(String type, String direction) {
@@ -1436,7 +1470,7 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("تعديل حركة الدين").setView(scroll).setNeutralButton("تغيير التصنيف",null).setNegativeButton("إلغاء",null).setPositiveButton("حفظ",null).create();
         dialog.setOnShowListener(x->{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{Long value=Money.parseMinor(amount.getText().toString());if(value==null||value<=0)throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");String direction=receivable.isChecked()?FinanceRules.DEBT_RECEIVABLE:FinanceRules.DEBT_PAYABLE;db.updateDebtTransaction(tx.id,value,people.get(person.getSelectedItemPosition()).id,direction);dialog.dismiss();showMain(transactionsTab);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}});
-            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{dialog.dismiss();showCategoryPicker(tx,tx.type);});});dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->{dialog.dismiss();showCategoryPicker(tx,tx.type);});});showRippleDialog(dialog);
     }
 
     private void showCategoryPicker(Models.Transaction tx, String type) {
@@ -1520,7 +1554,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss(); Toast.makeText(this, "تم حفظ التقسيم وتحديث العملية", Toast.LENGTH_SHORT).show(); showMain(transactionsTab);
             } catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void confirmDeleteTransaction(Models.Transaction tx) {
@@ -1688,7 +1722,7 @@ public final class MainActivity extends Activity {
                 dialog.dismiss();Toast.makeText(this,"تم التحويل بين الحسابين",Toast.LENGTH_SHORT).show();showMain(false);
             }catch(Exception error){Toast.makeText(this,error.getMessage()==null?"فشل التحويل":error.getMessage(),Toast.LENGTH_LONG).show();}
         }));
-        dialog.show();loadSavedRate.run();
+        showRippleDialog(dialog);loadSavedRate.run();
 
     }
 
@@ -1706,9 +1740,36 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             Models.Account from = accounts.get(source.getSelectedItemPosition()), to = accounts.get(destination.getSelectedItemPosition());
             if (from.id == to.id) { Toast.makeText(this, "اختر حسابين مختلفين", Toast.LENGTH_SHORT).show(); return; }
-            try { db.convertTransactionToTransfer(tx.id, from.id, to.id); dialog.dismiss(); Toast.makeText(this, "تم تحويل العملية إلى تحويل بين حساباتك", Toast.LENGTH_SHORT).show(); showMain(transactionsTab); }
-            catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
-        })); dialog.show();
+            try {
+                List<Models.Transaction> candidates=db.postedTransferCandidates(tx.id,from.id,to.id);
+                if(candidates.isEmpty()){finishPostedTransfer(tx,from,to,null,dialog);return;}
+                String[] choices=new String[candidates.size()+1];
+                for(int i=0;i<candidates.size();i++){
+                    Models.Transaction leg=candidates.get(i);
+                    choices[i]=leg.accountName+" • "+Money.format(leg.amountMinor,leg.currency)+" • "+
+                            android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",leg.createdAt)+"\n"+
+                            (leg.rawText==null?leg.note:leg.rawText);
+                }
+                choices[candidates.size()]="عملية مستقلة، ليست الطرف الآخر";
+                new AlertDialog.Builder(this).setTitle("اختر الطرف الآخر للحوالة إن كان مسجلًا")
+                        .setItems(choices,(d,index)->{
+                            Long other=index==candidates.size()?null:candidates.get(index).id;
+                            new AlertDialog.Builder(this).setTitle("تأكيد التحويل")
+                                    .setMessage(other==null?"سيُعاد احتساب أثر هذه العملية كتحويل مستقل. تأكد من عدم وجود طرف آخر مسجل.":
+                                            "سيُربط الطرفان في حوالة واحدة دون تغيير رصيد أي حساب.")
+                                    .setNegativeButton("إلغاء",null)
+                                    .setPositiveButton("تأكيد",(confirm,w)->finishPostedTransfer(tx,from,to,other,dialog)).show();
+                        }).setNegativeButton("إلغاء",null).show();
+            }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+        })); showRippleDialog(dialog);
+    }
+
+    private void finishPostedTransfer(Models.Transaction tx,Models.Account from,Models.Account to,Long other,AlertDialog dialog){
+        try{
+            if(other==null)db.convertTransactionToTransfer(tx.id,from.id,to.id);
+            else db.linkPostedTransfer(tx.id,from.id,to.id,other);
+            dialog.dismiss();Toast.makeText(this,"تم حفظ التحويل",Toast.LENGTH_SHORT).show();showMain(transactionsTab);
+        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
     }
 
     private View detailLine(String label, String value) {
@@ -2098,7 +2159,7 @@ public final class MainActivity extends Activity {
         LinearLayout content=Ui.column(this);content.setPadding(Ui.dp(this,18),0,Ui.dp(this,18),Ui.dp(this,8));EditText name=input("الاسم كما قد يظهر في الرسالة");Button add=actionButton("＋ إضافة الاسم",true);content.addView(name,fieldParams());content.addView(add,fieldParams());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("أسماء التحويل بين حساباتي").setView(content).setPositiveButton("إغلاق",null).create();add.setOnClickListener(v->{try{TransferNameStore.add(this,name.getText().toString());dialog.dismiss();showTransferNamesDialog();}catch(Exception error){name.setError(error.getMessage());}});
         for(String value:TransferNameStore.get(this)){LinearLayout row=Ui.row(this);TextView label=Ui.text(this,value,13,Ui.TEXT,true);label.setGravity(Gravity.CENTER_VERTICAL);Button remove=actionButton("حذف",false);remove.setTextColor(Ui.EXPENSE);remove.setOnClickListener(v->{TransferNameStore.remove(this,value);dialog.dismiss();showTransferNamesDialog();});row.addView(label,new LinearLayout.LayoutParams(0,Ui.dp(this,48),1));row.addView(remove,new LinearLayout.LayoutParams(Ui.dp(this,72),Ui.dp(this,44)));content.addView(row);}
-        content.addView(Ui.text(this,"إذا ظهر أي اسم من هذه القائمة داخل الرسالة فستذهب العملية إلى مراجعة «تحويل بين حساباتي» تلقائيًا.",11,Ui.MUTED,false));dialog.show();
+        content.addView(Ui.text(this,"إذا ظهر أي اسم من هذه القائمة داخل الرسالة فستذهب العملية إلى مراجعة «تحويل بين حساباتي» تلقائيًا.",11,Ui.MUTED,false));showRippleDialog(dialog);
     }
 
     private EditText pinField(String hint) {
@@ -2123,7 +2184,7 @@ public final class MainActivity extends Activity {
             if (!next.matches("[0-9]{4,8}")) { code.setError("اكتب 4 إلى 8 أرقام"); return; }
             if (!next.equals(confirm.getText().toString())) { confirm.setError("الرمزان غير متطابقين"); return; }
             AppLockManager.setCode(this, next, biometric.isChecked()); authenticated = true; dialog.dismiss(); Toast.makeText(this, "تم تفعيل قفل التطبيق", Toast.LENGTH_SHORT).show(); showSettings();
-        })); dialog.show();
+        })); showRippleDialog(dialog);
     }
 
     private void showCaptureInbox() {
@@ -2150,13 +2211,36 @@ public final class MainActivity extends Activity {
             expense.setOnClickListener(v -> resolveCapture(item.id, FinanceRules.EXPENSE)); income.setOnClickListener(v -> resolveCapture(item.id, FinanceRules.INCOME)); transfer.setOnClickListener(v -> showCaptureTransferDialog(item));
             types.addView(expense); types.addView(income); types.addView(transfer); card.addView(types);
         }
+        if(!db.existingTransferCandidates(item.id).isEmpty()){
+            card.addView(Ui.text(this,"قد تكون هذه الرسالة الطرف الآخر لتحويل مسجل. راجع قبل تسجيل خصم أو دخل جديد.",12,Ui.TEXT,false),fieldWrapParams());
+            Button link=actionButton("ربط بتحويل مسجل",false);
+            link.setOnClickListener(v->showLateCaptureMatch(item));card.addView(link,fieldWrapParams());
+        }
         Button ignore = actionButton("تجاهل هذه الرسالة", false); ignore.setTextColor(Ui.EXPENSE); ignore.setOnClickListener(v -> { db.ignoreCapture(item.id); CaptureEngine.cancelNotification(this, item.id); showCaptureInbox(); }); card.addView(ignore, fieldParams());
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); p.setMargins(0, Ui.dp(this, 5), 0, Ui.dp(this, 7)); card.setLayoutParams(p); return card;
     }
 
     private void resolveCapture(long id, String type) {
-        long tx = db.importCapture(id, type); CaptureEngine.cancelNotification(this, id);
-        Toast.makeText(this, tx >= 0 ? "تم حفظ العملية — ستجدها بانتظار التصنيف" : "تعذر الحفظ؛ تأكد من وجود حساب بنفس العملة", Toast.LENGTH_LONG).show(); showCaptureInbox();
+        try{
+            Models.CaptureItem item=db.getCapture(id);
+            if(item!=null&&!db.existingTransferCandidates(id).isEmpty()){
+                new AlertDialog.Builder(this).setTitle("قد تكون هذه الرسالة لحوالة مسجلة")
+                        .setMessage("راجع التحويل قبل إضافة عملية مستقلة حتى لا يتكرر الأثر المالي.")
+                        .setNeutralButton("ربط بحوالة",(d,w)->showLateCaptureMatch(item))
+                        .setNegativeButton("إلغاء",null)
+                        .setPositiveButton("عملية مستقلة",(d,w)->finishIndependentCapture(id,type)).show();
+                return;
+            }
+            finishIndependentCapture(id,type);
+        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+    }
+
+    private void finishIndependentCapture(long id,String type){
+        try{
+            long tx=db.importCapture(id,type);
+            if(tx<0)throw new IllegalArgumentException("تعذّر الحفظ؛ تأكد من وجود حساب بنفس العملة");
+            CaptureEngine.cancelNotification(this,id);Toast.makeText(this,"تم حفظ العملية — ستجدها بانتظار التصنيف",Toast.LENGTH_LONG).show();showCaptureInbox();
+        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
     }
 
     private void showCaptureTransferDialog(Models.CaptureItem item) {
@@ -2167,9 +2251,61 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تحويل بين حساباتي").setView(form).setNegativeButton("إلغاء", null).setPositiveButton("حفظ", null).create();
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             Models.Account a = accounts.get(source.getSelectedItemPosition()), b = accounts.get(destination.getSelectedItemPosition()); if (a.id == b.id) { Toast.makeText(this, "اختر حسابين مختلفين", Toast.LENGTH_SHORT).show(); return; }
-            long tx = db.importCaptureTransfer(item.id, a.id, b.id); if (tx < 0) { Toast.makeText(this, "تعذر حفظ التحويل", Toast.LENGTH_LONG).show(); return; }
-            CaptureEngine.cancelNotification(this, item.id); dialog.dismiss(); showCaptureInbox();
-        })); dialog.show();
+            try {
+                List<Models.Transaction> candidates=db.transferLinkCandidates(item.id,a.id,b.id);
+                if(candidates.isEmpty()) {
+                    finishCaptureTransfer(item,a,b,null,dialog);
+                    return;
+                }
+                String[] choices=new String[candidates.size()+1];
+                for(int i=0;i<candidates.size();i++){
+                    Models.Transaction tx=candidates.get(i);
+                    choices[i]=Money.format(tx.amountMinor,tx.currency)+" • "+tx.accountName+" • "+
+                            android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",tx.createdAt)+"\n"+
+                            (tx.rawText==null?tx.note:tx.rawText);
+                }
+                choices[candidates.size()]="هذه حوالة مستقلة — خصم وإضافة جديدان";
+                new AlertDialog.Builder(this).setTitle("هل سبق تسجيل أحد طرفي الحوالة؟")
+                        .setItems(choices,(d,which)->{
+                            Long selected=which==candidates.size()?null:candidates.get(which).id;
+                            new AlertDialog.Builder(this).setTitle("تأكيد الأثر المالي")
+                                    .setMessage(selected==null?"سيتم خصم "+Money.format(item.amountMinor,item.currency)+
+                                            " من "+a.name+" وإضافته إلى "+b.name+". تأكد أنها ليست الحوالة المسجلة.":
+                                            FinanceRules.EXPENSE.equals(candidates.get(which).type)?
+                                                    "سيتم ربط الخصم السابق وإضافة المبلغ إلى "+b.name+" فقط. لن يخصم من "+a.name+" مرة أخرى.":
+                                                    "سيتم ربط الاستلام السابق وخصم المبلغ من "+a.name+" فقط. لن يضاف إلى "+b.name+" مرة أخرى.")
+                                    .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(confirm,w)->finishCaptureTransfer(item,a,b,selected,dialog)).show();
+                        }).setNegativeButton("إلغاء",null).show();
+            } catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+        })); showRippleDialog(dialog);
+    }
+
+    private void finishCaptureTransfer(Models.CaptureItem item,Models.Account from,Models.Account to,Long existing,AlertDialog dialog){
+        try{
+            long id=existing==null?db.importCaptureTransfer(item.id,from.id,to.id):
+                    db.linkCapturedTransfer(item.id,from.id,to.id,existing);
+            if(id<0)throw new IllegalArgumentException("تعذّر حفظ التحويل");
+            CaptureEngine.cancelNotification(this,item.id);dialog.dismiss();showCaptureInbox();
+        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+    }
+
+    private void showLateCaptureMatch(Models.CaptureItem item){
+        List<Models.Transaction> matches=db.existingTransferCandidates(item.id);
+        if(matches.isEmpty()){Toast.makeText(this,"لا يوجد تحويل مطابق للمراجعة",Toast.LENGTH_SHORT).show();return;}
+        String[] choices=new String[matches.size()];
+        for(int i=0;i<matches.size();i++){
+            Models.Transaction tx=matches.get(i);
+            choices[i]=tx.accountName+" ← "+tx.destinationName+" • "+Money.format(tx.amountMinor,tx.currency)
+                    +"\n"+android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",tx.createdAt);
+        }
+        new AlertDialog.Builder(this).setTitle("اختر التحويل المسجل سابقًا")
+                .setItems(choices,(d,index)->new AlertDialog.Builder(this).setTitle("ربط الرسالة بالتحويل")
+                        .setMessage("لن يتغير رصيد أي حساب. اربط فقط إذا كانت الرسالتان للحوالة نفسها.")
+                        .setNegativeButton("إلغاء",null).setPositiveButton("ربط",(confirm,w)->{
+                            try{db.linkLateTransferCapture(item.id,matches.get(index).id);
+                                CaptureEngine.cancelNotification(this,item.id);showCaptureInbox();
+                            }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+                        }).show()).setNegativeButton("إلغاء",null).show();
     }
 
     private void showDebtsScreen(String direction) {
@@ -2223,7 +2359,8 @@ public final class MainActivity extends Activity {
         View debtNav = bottomNavigation(TAB_DEBTS);
         primaryRoot.addView(debtNav, primaryDockParams());
         bindPrimaryNavigationScroll(scroll,debtTopBar,debtNav);
-        setContentView(primaryRoot); Ui.animateScreen(primaryRoot); content.post(() -> Ui.animateChildren(content));
+        setContentView(primaryRoot);
+        if(!buildingSwipePreview){Ui.animateScreen(primaryRoot);content.post(() -> Ui.animateChildren(content));}
     }
 
     private LinkedHashMap<Long,List<Models.DebtSummary>> groupDebtsByPerson(List<Models.DebtSummary> debts) {
@@ -2482,7 +2619,7 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this,error.getMessage()==null?"تعذر تسجيل السداد":error.getMessage(),Toast.LENGTH_LONG).show();
             }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showManualDebtPayment(Models.DebtSummary debt){
@@ -2490,7 +2627,7 @@ public final class MainActivity extends Activity {
         form.addView(Ui.text(this,"المتبقي: "+Money.format(debt.remainingMinor,debt.currency)+"\nهذا تسجيل في دفتر الديون فقط ولا يغيّر رصيد أي حساب.",12,Ui.MUTED,false));
         EditText amount=input("المبلغ المسدد");amount.setInputType(InputType.TYPE_CLASS_NUMBER|InputType.TYPE_NUMBER_FLAG_DECIMAL);EditText note=input("ملاحظة اختيارية");form.addView(amount,fieldParams());form.addView(note,fieldParams());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("سداد جزئي — "+debt.personName).setView(form).setNegativeButton("إلغاء",null).setPositiveButton("تسجيل",null).create();
-        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{Long value=Money.parseMinor(amount.getText().toString());if(value==null)throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");db.addManualDebtPayment(debt.id,value,note.getText().toString());dialog.dismiss();showDebtPersonDetails(debt.personId,debt.personName,debt.direction);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}}));dialog.show();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{Long value=Money.parseMinor(amount.getText().toString());if(value==null)throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");db.addManualDebtPayment(debt.id,value,note.getText().toString());dialog.dismiss();showDebtPersonDetails(debt.personId,debt.personName,debt.direction);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}}));showRippleDialog(dialog);
     }
 
     private void showManualDebtMovementDialog(Models.DebtSummary debt,Models.DebtMovement movement){
@@ -2512,7 +2649,7 @@ public final class MainActivity extends Activity {
                                 } catch(Exception error) {
                                     Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
                                 }
-                            }).show());});dialog.show();
+                            }).show());});showRippleDialog(dialog);
     }
 
     private void showManualDebtDialog(String direction) { showManualDebtDialog(direction, null); }
@@ -2531,7 +2668,7 @@ public final class MainActivity extends Activity {
             try { Long value=Money.parseMinor(amount.getText().toString()); if(value==null||value<=0) throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");
                 db.createManualDebt(people.get(person.getSelectedItemPosition()).id,direction,currency.getSelectedItem().toString(),value,note.getText().toString()); dialog.dismiss(); showDebtsScreen(direction);
             } catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
-        })); dialog.show();
+        })); showRippleDialog(dialog);
     }
 
     private void showDebtPeopleManager(String returnDirection) {
@@ -2541,12 +2678,12 @@ public final class MainActivity extends Activity {
         add.setOnClickListener(v->{dialog.dismiss();showQuickAddDebtPerson(()->showDebtPeopleManager(returnDirection));});
         for(Models.DebtPerson person:people){ TextView row=Ui.text(this,"👤  "+person.name+"   ›",15,Ui.TEXT,true); row.setGravity(Gravity.CENTER_VERTICAL); row.setPadding(Ui.dp(this,12),0,Ui.dp(this,12),0); row.setBackground(Ui.rounded(Ui.BRAND_SOFT,14,this));
             row.setOnClickListener(v->{dialog.dismiss();showEditDebtPerson(person,returnDirection);}); content.addView(row,fieldParams()); }
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showQuickAddDebtPerson(Runnable after) {
         EditText name=input("اسم الشخص"); AlertDialog dialog=new AlertDialog.Builder(this).setTitle("إضافة شخص").setView(name).setNegativeButton("إلغاء",null).setPositiveButton("إضافة",null).create();
-        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{db.addDebtPerson(name.getText().toString());dialog.dismiss();after.run();}catch(Exception error){name.setError(error.getMessage());}}));dialog.show();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{db.addDebtPerson(name.getText().toString());dialog.dismiss();after.run();}catch(Exception error){name.setError(error.getMessage());}}));showRippleDialog(dialog);
     }
 
     private void showEditDebtPerson(Models.DebtPerson person,String returnDirection){
@@ -2567,7 +2704,7 @@ public final class MainActivity extends Activity {
                                 Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
                             }
                         }).show();
-            });});dialog.show();
+            });});showRippleDialog(dialog);
     }
 
     private void showAnalyticsScreen() {
@@ -2674,7 +2811,7 @@ public final class MainActivity extends Activity {
         View analyticsNav = bottomNavigation(TAB_ANALYTICS);
         primaryRoot.addView(analyticsNav, primaryDockParams());
         bindPrimaryNavigationScroll(scroll,analyticsTopBar,analyticsNav);
-        setContentView(primaryRoot); Ui.animateScreen(primaryRoot);
+        setContentView(primaryRoot); if(!buildingSwipePreview)Ui.animateScreen(primaryRoot);
     }
 
     private View monthlyBudgetCard(String currency, long spentMinor) {
@@ -2773,7 +2910,7 @@ public final class MainActivity extends Activity {
             dialog.dismiss();
             showAnalyticsScreen();
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private Calendar midnight(Calendar value) {
@@ -3272,7 +3409,7 @@ public final class MainActivity extends Activity {
                     Toast.makeText(this,"تم حفظ الحد الشهري للتصنيف",Toast.LENGTH_SHORT).show();
                     showCategoryExpenseScreen(category,currency,startInclusive,endExclusive);
                 }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showAccountManagement() {
@@ -3398,7 +3535,7 @@ public final class MainActivity extends Activity {
             showAccountManagement();
             Toast.makeText(this, "تمت إضافة الحساب", Toast.LENGTH_SHORT).show();
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private static final class SplitRowRef {
@@ -3701,7 +3838,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=Ui.column(this);form.setPadding(Ui.dp(this,18),0,Ui.dp(this,18),Ui.dp(this,8));List<String> names=new ArrayList<>();for(Models.DebtPerson p:people)names.add(p.name);Spinner person=spinner(names);form.addView(label("الدَين لمين؟"));form.addView(person,fieldParams());
         RadioGroup directions=new RadioGroup(this);directions.setOrientation(RadioGroup.HORIZONTAL);directions.setGravity(Gravity.CENTER);RadioButton mine=radio("إلي",FinanceRules.DEBT_RECEIVABLE.equals(inferred));RadioButton owed=radio("عليّ",FinanceRules.DEBT_PAYABLE.equals(inferred));directions.addView(mine);directions.addView(owed);if(FinanceRules.SPECIAL_DEBT_PAYMENT.equals(specialKind)){mine.setEnabled(false);owed.setEnabled(false);}form.addView(label("اتجاه الدين"));form.addView(directions,fieldParams());
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle(FinanceRules.SPECIAL_DEBT.equals(specialKind)?"إضافة دَين":"إضافة سداد دين").setView(form).setNegativeButton("إلغاء",null).setPositiveButton("حفظ",null).create();
-        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{String direction=mine.isChecked()?FinanceRules.DEBT_RECEIVABLE:FinanceRules.DEBT_PAYABLE;db.addDebtTransaction(type,amountMinor,currency,accountId,note,affectsBalance,specialKind,people.get(person.getSelectedItemPosition()).id,direction);dialog.dismiss();Toast.makeText(this,"تم حفظ حركة الدين",Toast.LENGTH_SHORT).show();showMain(false);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}}));dialog.show();
+        dialog.setOnShowListener(x->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{String direction=mine.isChecked()?FinanceRules.DEBT_RECEIVABLE:FinanceRules.DEBT_PAYABLE;db.addDebtTransaction(type,amountMinor,currency,accountId,note,affectsBalance,specialKind,people.get(person.getSelectedItemPosition()).id,direction);dialog.dismiss();Toast.makeText(this,"تم حفظ حركة الدين",Toast.LENGTH_SHORT).show();showMain(false);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}}));showRippleDialog(dialog);
     }
 
     private void showAuditHistory(){
@@ -3726,7 +3863,7 @@ public final class MainActivity extends Activity {
         LinearLayout body=Ui.column(this);
         body.setPadding(Ui.dp(this,16),Ui.dp(this,10),Ui.dp(this,16),Ui.dp(this,32));
 
-        body.addView(Ui.text(this,"كل تغيير موثّق مع قبل وبعد. التراجع متاح فقط لحالات بسيطة لا تهدد الحسابات أو الديون. الأحداث القديمة التي لم تحفظ تفاصيلها لا يمكن استعادتها بالتخمين.",
+        body.addView(Ui.text(this,"التغييرات الجديدة تُحفظ كوحدة مالية مترابطة يمكن التراجع عنها وإعادتها عندما تكون آمنة. الأحداث القديمة التي لا تحتوي على بيانات كافية تبقى للعرض فقط.",
                 12,Ui.MUTED,false),fieldWrapParams());
 
         LinearLayout tools=Ui.row(this);
@@ -3744,8 +3881,8 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams toolParams=new LinearLayout.LayoutParams(0,Ui.dp(this,48),1);
         toolParams.setMargins(0,0,Ui.dp(this,6),0);
         tools.addView(search,toolParams);
-        String[] filters={"الكل","العمليات","حركات الدين","الحسابات","التصنيفات","أجزاء العمليات"};
-        String[] tables={"","transactions","debt_movements","accounts","categories","transaction_splits"};
+        String[] filters={"الكل","إجراءات التراجع والاستعادة","العمليات","حركات الدين","الحسابات","التصنيفات","أجزاء العمليات"};
+        String[] tables={"","undo_group","transactions","debt_movements","accounts","categories","transaction_splits"};
         String currentFilter="الكل";
         for(int i=0;i<tables.length;i++)if(tables[i].equals(selectedTable))currentFilter=filters[i];
         Button filter=actionButton("≡ "+currentFilter,false);
@@ -3792,11 +3929,11 @@ public final class MainActivity extends Activity {
                     14,Ui.MUTED,false),fieldWrapParams());
 
         for(FinanceDbHelper.AuditEntry entry:events) {
-            String title=AuditPresentation.title(entry.action,entry.table,entry.before,entry.after);
-            List<String> details=AuditPresentation.details(entry.action,entry.before,entry.after,
+            String title="undo_group".equals(entry.table)?("GROUP_UNDO".equals(entry.action)?"تم التراجع: ":"GROUP_REDO".equals(entry.action)?"تمت إعادة التنفيذ: ":"")+entry.after:AuditPresentation.title(entry.action,entry.table,entry.before,entry.after);
+            List<String> details=entry.grouped?db.auditGroupDetails(entry.id):AuditPresentation.details(entry.action,entry.before,entry.after,
                     accounts,categories,currencies,debtNames,debtCurrencies,personNames);
             LinearLayout card=Ui.column(this);
-            card.setPadding(Ui.dp(this,16),Ui.dp(this,13),Ui.dp(this,16),Ui.dp(this,14));
+            card.setPadding(Ui.dp(this,14),Ui.dp(this,9),Ui.dp(this,14),Ui.dp(this,9));
             card.setBackground(Ui.glassListBackground(this,18));
             card.setElevation(Ui.dp(this,1));
             TextView heading=Ui.text(this,title,15,Ui.TEXT,true);
@@ -3806,14 +3943,14 @@ public final class MainActivity extends Activity {
             card.addView(Ui.text(this,when+"  •  حدث #"+entry.id+"  •  سجل #"+entry.recordId,
                     11,Ui.MUTED,false),fieldWrapParams());
 
-            for(int i=0;i<Math.min(2,details.size());i++)
+            for(int i=0;i<Math.min(3,details.size());i++)
                 card.addView(Ui.text(this,details.get(i),13,Ui.TEXT,false),fieldWrapParams());
 
             TextView more=Ui.text(this,
                     details.size()>2?"اضغط لعرض "+(details.size()-2)+" تفاصيل إضافية":
                             "اضغط لعرض تفاصيل هذا التغيير",
                     12,Ui.VIOLET,true);
-            card.addView(more,fieldWrapParams());
+            // Explicit Details button below replaces the redundant text-only hint.
             card.setOnClickListener(v->{
                 ScrollView detailScroll=new ScrollView(this);
                 LinearLayout content=Ui.column(this);
@@ -3830,27 +3967,59 @@ public final class MainActivity extends Activity {
                         Models.Transaction transaction=db.getTransactionById(entry.recordId);
                         if(transaction!=null)showTransactionDetails(transaction);
                     });
-                dialog.show();
+                showRippleDialog(dialog);
             });
             Ui.pressAnimation(card);
-            if(entry.undoable && "transactions".equals(entry.table)) {
+            LinearLayout actions=Ui.row(this);
+            Button detailsButton=miniButton("التفاصيل");
+            detailsButton.setOnClickListener(v->card.performClick());
+            actions.addView(detailsButton,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+            if(entry.grouped){
+                boolean redo=entry.redoable;
+                if(entry.blockedReason!=null){
+                    card.addView(Ui.text(this,entry.blockedReason,11,Ui.MUTED,false),fieldWrapParams());
+                }else if(entry.undoable||redo){
+                    Button undo=miniButton(redo?"إعادة التنفيذ":"تراجع");
+                    undo.setOnClickListener(v->new AlertDialog.Builder(this)
+                            .setTitle(redo?"إعادة تنفيذ هذا التغيير؟":"التراجع عن هذا التغيير؟")
+                            .setMessage("ستُطبق العملية كوحدة مالية واحدة، بعد التحقق من جميع البيانات والحسابات والديون المرتبطة بها.")
+                            .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
+                                try{db.replayAuditGroup(entry.id,redo);
+                                    Toast.makeText(this,redo?"تمت إعادة التنفيذ":"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
+                                    showAuditHistory(safePage,query,selectedTable);
+                                }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+                            }).show());
+                    actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+                }
+            }else if(entry.undoable && "transactions".equals(entry.table)) {
                 boolean deleted="DELETE".equals(entry.action);
-                Button undo=miniButton(deleted?"↶ استرجاع العملية المحذوفة":"↶ تراجع عن تغيير التصنيف");
+                Button undo=miniButton(deleted?"استرجاع":"تراجع");
                 undo.setOnClickListener(v->new AlertDialog.Builder(this)
                     .setTitle(deleted?"استرجاع العملية المحذوفة؟":"تراجع عن التصنيف؟")
-                    .setMessage(deleted?"ستُسترجع العملية اليدوية والرصيد داخل معاملة واحدة؛ لا يشمل الديون والتحويلات.":
-                            "سيُعاد التصنيف السابق بعد فحص عدم تغيّر العملية. لا يوجد تراجع مالي تلقائي عن حركات الدين.")
-                    .setNegativeButton("إلغاء",null).setPositiveButton("تراجع",(d,w)->{
+                    .setMessage(deleted?"ستُسترجع العملية والرصيد داخل معاملة واحدة بعد فحص السلامة.":
+                            "سيُعاد التصنيف السابق دون إعادة الخصم أو الإضافة للرصيد.")
+                    .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
                         try{
                             if(deleted)db.undoDeletedSimpleTransaction(entry.id);
                             else db.undoLatestSimpleCategoryChange(entry.id);
+                            Toast.makeText(this,"تم التراجع بنجاح",Toast.LENGTH_SHORT).show();
                             showAuditHistory(safePage,query,selectedTable);
-                        }catch(Exception error){
-                            Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();
-                        }
+                        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
                     }).show());
-                card.addView(undo,fieldWrapParams());
+                actions.addView(undo,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+            }else{
+                card.addView(Ui.text(this,entry.partOfGroup?"جزء من إجراء مالي مترابط؛ استخدم بطاقة الإجراء للتراجع أو إعادة التنفيذ.":
+                        entry.undone?"تم التراجع عن هذا الحدث":
+                        "التراجع غير متاح لهذا الحدث: قد تكون البيانات غير مكتملة أو توجد حركات مرتبطة أو تغييرات أحدث.",
+                        11,Ui.MUTED,false),fieldWrapParams());
             }
+            if("transactions".equals(entry.table)&&db.getTransactionById(entry.recordId)!=null){
+                Button open=miniButton("فتح العملية");
+                open.setOnClickListener(v->{Models.Transaction transaction=db.getTransactionById(entry.recordId);
+                    if(transaction!=null)showTransactionDetails(transaction);});
+                actions.addView(open,new LinearLayout.LayoutParams(0,Ui.dp(this,40),1));
+            }
+            card.addView(actions,fieldWrapParams());
             body.addView(card,fieldWrapParams()); // WRAP_CONTENT: never clip audit details.
         }
 
@@ -3959,7 +4128,7 @@ public final class MainActivity extends Activity {
                 nameInput.setError(error.getMessage()==null?"تعذّر حفظ الاسم":error.getMessage());
             }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showCustomCategoryIconDialog(Models.Category chosen,String kind){
@@ -3988,7 +4157,7 @@ public final class MainActivity extends Activity {
                 iconInput.setError(error.getMessage()==null?"تعذر حفظ الرمز":error.getMessage());
             }
         }));
-        dialog.show();
+        showRippleDialog(dialog);
     }
 
     private void showAddCategoryDialog(String kind, Runnable afterSave) {
@@ -4006,7 +4175,7 @@ public final class MainActivity extends Activity {
             } catch(Exception error) {
                 name.setError(error.getMessage()==null?"تعذر إضافة التصنيف":error.getMessage());
             }
-        })); dialog.show();
+        })); showRippleDialog(dialog);
     }
 
     private void addDebtSplitRow(LinearLayout container, List<SplitRowRef> rows,

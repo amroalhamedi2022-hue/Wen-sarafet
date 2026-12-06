@@ -43,14 +43,15 @@ public final class NavigationVisualDecorator {
     private NavigationVisualDecorator() {}
 
     public static void install(LinearLayout nav, TextView[] originalTabs, int selected) {
+        install(nav,originalTabs,selected,false);
+    }
+    static void install(LinearLayout nav,TextView[] originalTabs,int selected,boolean preview) {
         if (nav == null || originalTabs == null || originalTabs.length != 4
                 || !Ui.isUnifiedGlassTheme(nav.getContext())) return;
         final Context context = nav.getContext();
-        NavState state = NAV_STATES.get(context);
-        if (state == null) {
-            state = new NavState();
-            NAV_STATES.put(context, state);
-        }
+        NavState state=preview?new NavState():NAV_STATES.get(context);
+        if(state==null){state=new NavState();NAV_STATES.put(context,state);}
+        if(preview)state.previous=selected;
         final NavState navState = state;
         final WenNavigationTrack track = new WenNavigationTrack(context, Ui.DARK);
         // Visual-only premium selection; all four original callbacks survive.
@@ -128,7 +129,7 @@ public final class NavigationVisualDecorator {
 
         // If a native renderer cannot initialise on a device, retain the
         // tested Android-only fallback instead of affecting tab navigation.
-        boolean attached = NavigationLiquidMaterial.attach(lens, track);
+        boolean attached = !preview && NavigationLiquidMaterial.attach(lens, track);
         if (attached) {
             // Keep a translucent neutral body even where the sampled page is empty.
             lens.setBackground(new WenNavigationLensDrawable(context, true, false));

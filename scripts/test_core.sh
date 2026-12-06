@@ -86,10 +86,14 @@ python3 "$PROJECT_DIR/tests/category_audit_migration_v10.py"
 python3 "$PROJECT_DIR/tests/fx_form_source_contract.py"
 python3 "$PROJECT_DIR/tests/wen_200_strict_offline_contract.py"
 python3 "$PROJECT_DIR/tests/otp_capture_contract.py"
-# Historical byte-fingerprint contracts remain as release history. The current
-# gate permits only the owner's three explicitly requested v2.2.6 fixes.
-echo "INFO: running v2.2.6 three-fix scoped integration guard"
-python3 "$PROJECT_DIR/tests/wen_226_three_fix_contract.py"
+# Preserve the historical release guard on its exact release tree, then guard 2.2.8.
+HISTORICAL_TREE=$(mktemp -d)
+git -C "$PROJECT_DIR" worktree add --detach "$HISTORICAL_TREE" e15dc3f2f6648fd49dbf7a37d84cbbed1aa20a43
+trap 'git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"' EXIT
+python3 "$HISTORICAL_TREE/tests/wen_226_three_fix_contract.py"
+git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"
+trap - EXIT
+python3 "$PROJECT_DIR/tests/wen_228_scope_contract.py"
 
 python3 "$PROJECT_DIR/tests/split_debt_schema_v11.py"
 
