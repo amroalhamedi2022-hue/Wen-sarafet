@@ -2150,6 +2150,11 @@ public final class MainActivity extends Activity {
             expense.setOnClickListener(v -> resolveCapture(item.id, FinanceRules.EXPENSE)); income.setOnClickListener(v -> resolveCapture(item.id, FinanceRules.INCOME)); transfer.setOnClickListener(v -> showCaptureTransferDialog(item));
             types.addView(expense); types.addView(income); types.addView(transfer); card.addView(types);
         }
+        if(!db.existingTransferCandidates(item.id).isEmpty()){
+            card.addView(Ui.text(this,"قد تكون هذه الرسالة الطرف الآخر لتحويل مسجل. راجع قبل تسجيل خصم أو دخل جديد.",12,Ui.TEXT,false),fieldWrapParams());
+            Button link=actionButton("ربط بتحويل مسجل",false);
+            link.setOnClickListener(v->showLateCaptureMatch(item));card.addView(link,fieldWrapParams());
+        }
         Button ignore = actionButton("تجاهل هذه الرسالة", false); ignore.setTextColor(Ui.EXPENSE); ignore.setOnClickListener(v -> { db.ignoreCapture(item.id); CaptureEngine.cancelNotification(this, item.id); showCaptureInbox(); }); card.addView(ignore, fieldParams());
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT); p.setMargins(0, Ui.dp(this, 5), 0, Ui.dp(this, 7)); card.setLayoutParams(p); return card;
     }
@@ -2167,9 +2172,59 @@ public final class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تحويل بين حساباتي").setView(form).setNegativeButton("إلغاء", null).setPositiveButton("حفظ", null).create();
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             Models.Account a = accounts.get(source.getSelectedItemPosition()), b = accounts.get(destination.getSelectedItemPosition()); if (a.id == b.id) { Toast.makeText(this, "اختر حسابين مختلفين", Toast.LENGTH_SHORT).show(); return; }
-            long tx = db.importCaptureTransfer(item.id, a.id, b.id); if (tx < 0) { Toast.makeText(this, "تعذر حفظ التحويل", Toast.LENGTH_LONG).show(); return; }
-            CaptureEngine.cancelNotification(this, item.id); dialog.dismiss(); showCaptureInbox();
+            try {
+                List<Models.Transaction> candidates=db.transferLinkCandidates(item.id,a.id,b.id);
+                if(candidates.isEmpty()) {
+                    finishCaptureTransfer(item,a,b,null,dialog);
+                    return;
+                }
+                String[] choices=new String[candidates.size()+1];
+                for(int i=0;i<candidates.size();i++){
+                    Models.Transaction tx=candidates.get(i);
+                    choices[i]=Money.format(tx.amountMinor,tx.currency)+" • "+tx.accountName+" • "+
+                            android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",tx.createdAt)+"\n"+
+                            (tx.rawText==null?tx.note:tx.rawText);
+                }
+                choices[candidates.size()]="هذه حوالة مستقلة — خصم جديد من المصدر";
+                new AlertDialog.Builder(this).setTitle("هل سبق تسجيل خصم هذه الحوالة؟")
+                        .setItems(choices,(d,which)->{
+                            Long selected=which==candidates.size()?null:candidates.get(which).id;
+                            new AlertDialog.Builder(this).setTitle("تأكيد الأثر المالي")
+                                    .setMessage(selected==null?"سيتم خصم "+Money.format(item.amountMinor,item.currency)+
+                                            " من "+a.name+" وإضافته إلى "+b.name+". تأكد أنها ليست الحوالة المسجلة.":
+                                            "سيتم ربط الخصم السابق وإضافة المبلغ إلى "+b.name+" فقط. لن يخصم من "+a.name+" مرة أخرى.")
+                                    .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(confirm,w)->finishCaptureTransfer(item,a,b,selected,dialog)).show();
+                        }).setNegativeButton("إلغاء",null).show();
+            } catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
         })); dialog.show();
+    }
+
+    private void finishCaptureTransfer(Models.CaptureItem item,Models.Account from,Models.Account to,Long existing,AlertDialog dialog){
+        try{
+            long id=existing==null?db.importCaptureTransfer(item.id,from.id,to.id):
+                    db.linkCapturedTransfer(item.id,from.id,to.id,existing);
+            if(id<0)throw new IllegalArgumentException("تعذّر حفظ التحويل");
+            CaptureEngine.cancelNotification(this,item.id);dialog.dismiss();showCaptureInbox();
+        }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+    }
+
+    private void showLateCaptureMatch(Models.CaptureItem item){
+        List<Models.Transaction> matches=db.existingTransferCandidates(item.id);
+        if(matches.isEmpty()){Toast.makeText(this,"لا يوجد تحويل مطابق للمراجعة",Toast.LENGTH_SHORT).show();return;}
+        String[] choices=new String[matches.size()];
+        for(int i=0;i<matches.size();i++){
+            Models.Transaction tx=matches.get(i);
+            choices[i]=tx.accountName+" ← "+tx.destinationName+" • "+Money.format(tx.amountMinor,tx.currency)
+                    +"\n"+android.text.format.DateFormat.format("dd/MM/yyyy HH:mm",tx.createdAt);
+        }
+        new AlertDialog.Builder(this).setTitle("اختر التحويل المسجل سابقًا")
+                .setItems(choices,(d,index)->new AlertDialog.Builder(this).setTitle("ربط الرسالة بالتحويل")
+                        .setMessage("لن يتغير رصيد أي حساب. اربط فقط إذا كانت الرسالتان للحوالة نفسها.")
+                        .setNegativeButton("إلغاء",null).setPositiveButton("ربط",(confirm,w)->{
+                            try{db.linkLateTransferCapture(item.id,matches.get(index).id);
+                                CaptureEngine.cancelNotification(this,item.id);showCaptureInbox();
+                            }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+                        }).show()).setNegativeButton("إلغاء",null).show();
     }
 
     private void showDebtsScreen(String direction) {
