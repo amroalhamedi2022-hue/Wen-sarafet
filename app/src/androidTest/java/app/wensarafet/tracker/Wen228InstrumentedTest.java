@@ -121,4 +121,59 @@ public class Wen228InstrumentedTest {
             assertSame(bg,view.getBackground());view.performClick();assertEquals(1,clicks.get());
         });
     }
+    @Test public void childEventOpensCompleteAuditActionAndRedo(){
+        long tx=db.importCapture(capture("BOP","EXPENSE",9000),"EXPENSE");
+        long audit=group();
+        long child=scalar("SELECT h.id FROM change_history h WHERE h.table_name='transactions' AND h.record_id="+tx+" ORDER BY h.id DESC LIMIT 1");
+        FinanceDbHelper.AuditEntry action=db.auditActionForEvent(child);
+        assertNotNull(action);assertEquals(audit,action.id);assertNull(action.blockedReason);assertTrue(action.undoable);
+        assertTrue(db.recentAvailableAuditActions().stream().anyMatch(a->a.id==audit));
+        db.replayAuditGroup(audit,false);balances(10000,2000);
+        action=db.auditActionForEvent(child);assertTrue(action.redoable);assertNull(action.blockedReason);
+        db.replayAuditGroup(audit,true);balances(9000,2000);
+    }
+    @Test public void categoryAccountAndPersonJournal(){
+        long category=db.addCustomCategory("Synthetic category",FinanceRules.EXPENSE,"T");
+        long audit=group();
+        assertNull(db.auditActionForEvent(audit).blockedReason);
+        db.renameCategory(category,"Synthetic renamed");long rename=group();
+        db.replayAuditGroup(rename,false);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM categories WHERE name='Synthetic category'"));
+        db.replayAuditGroup(rename,true);
+        db.setCategoryIcon(category,"X");long icon=group();db.replayAuditGroup(icon,false);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM categories WHERE id="+category+" AND emoji='T'"));
+        db.replayAuditGroup(icon,true);
+        long account=db.addCustomAccount("Synthetic wallet","ILS");long accountAudit=group();
+        db.replayAuditGroup(accountAudit,false);assertNull(db.getAccount(account));
+        db.replayAuditGroup(accountAudit,true);assertNotNull(db.getAccount(account));
+        long person=db.addDebtPerson("Synthetic person");long personAudit=group();
+        db.replayAuditGroup(personAudit,false);assertEquals(0,scalar("SELECT COUNT(*) FROM debt_people WHERE id="+person));
+        db.replayAuditGroup(personAudit,true);assertEquals(1,scalar("SELECT COUNT(*) FROM debt_people WHERE id="+person));
+    }
+    @Test public void referencedCategoryCannotBeUndone(){
+        long category=db.addCustomCategory("Synthetic protected",FinanceRules.EXPENSE,"T");long audit=group();
+        db.addTransaction(FinanceRules.EXPENSE,1000,"ILS",bank,null,category,"test",new ArrayList<>(),true);
+        assertNotNull(db.auditActionForEvent(audit).blockedReason);
+        try{db.replayAuditGroup(audit,false);fail("Referenced category deleted");}catch(RuntimeException expected){}
+        balances(9000,2000);
+    }
+    @Test public void ignoreReceiptCanBeUndoneAndRedone(){
+        long capture=capture("BOP","EXPENSE",9000);db.ignoreCapture(capture);long audit=group();
+        assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE id="+capture+" AND status='IGNORED'"));
+        db.replayAuditGroup(audit,false);balances(10000,2000);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE id="+capture+" AND status='PENDING'"));
+        db.replayAuditGroup(audit,true);balances(10000,2000);
+        assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE id="+capture+" AND status='IGNORED'"));
+    }
+    @Test public void ripplePreservesExistingOpticalForeground(){
+        InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
+            TextView v=new TextView(ctx);ColorDrawable old=new ColorDrawable(0x2200ff00);
+            v.setForeground(old);v.setOnClickListener(x->{});
+            WenTouchRipple.bindTree(v);
+            assertTrue(v.getForeground() instanceof android.graphics.drawable.LayerDrawable);
+            android.graphics.drawable.LayerDrawable layers=(android.graphics.drawable.LayerDrawable)v.getForeground();
+            assertSame(old,layers.getDrawable(0));assertTrue(layers.getDrawable(1) instanceof RippleDrawable);
+            WenTouchRipple.bindTree(v);assertSame(layers,v.getForeground());
+        });
+    }
 }
