@@ -1806,42 +1806,17 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         writable.beginTransaction();
         try {
             long journalGroup=UndoJournal.begin(writable,"تعديل تصنيف أو تحويل");
-            // The generic category/type editor cannot safely reverse multi-currency
-            // exchange or debt ledger transactions. Route these to
-            // their dedicated flows; never silently orphan the related records.
-            try(Cursor restricted=writable.rawQuery(
-                    "SELECT 1 FROM transactions t WHERE t.id=? AND (" +
-                    "t.destination_amount_minor IS NOT NULL OR t.exchange_rate IS NOT NULL " +
-                    "OR t.special_kind IS NOT NULL OR t.debt_person_id IS NOT NULL " +
-                    "OR t.debt_direction IS NOT NULL " +
-                    "OR EXISTS(SELECT 1 FROM debt_movements d WHERE d.transaction_id=t.id))",
+            // FX has a distinct two-currency posting; never use the single-currency path.
+            try (Cursor fx=writable.rawQuery(
+                    "SELECT 1 FROM transactions WHERE id=? AND (destination_amount_minor IS NOT NULL OR exchange_rate IS NOT NULL OR exchange_rate_source IS NOT NULL OR exchange_rate_checked_at IS NOT NULL)",
                     new String[]{String.valueOf(transactionId)})) {
-                if(restricted.moveToFirst()) {
-                    boolean safeExplicitDebtExit=false;
-                    if(allowDebtExit && categoryId!=null && destinationId==null
-                            && (FinanceRules.EXPENSE.equals(newType) || FinanceRules.INCOME.equals(newType))
-                            && (splits==null || splits.isEmpty())) {
-                        try(Cursor eligible=writable.rawQuery(
-                                "SELECT 1 FROM transactions t WHERE t.id=? AND t.source='MANUAL' " +
-                                "AND t.special_kind IN ('DEBT','DEBT_PAYMENT') AND t.debt_person_id IS NOT NULL " +
-                                "AND t.debt_direction IN ('RECEIVABLE','PAYABLE') " +
-                                "AND t.type IN ('EXPENSE','INCOME') AND t.destination_account_id IS NULL " +
-                                "AND t.destination_amount_minor IS NULL AND t.exchange_rate IS NULL " +
-                                "AND t.exchange_rate_source IS NULL AND t.exchange_rate_checked_at IS NULL " +
-                                "AND NOT EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id) " +
-                                "AND EXISTS(SELECT 1 FROM debt_movements d WHERE d.transaction_id=t.id)",
-                                new String[]{String.valueOf(transactionId)})) {
-                            safeExplicitDebtExit=eligible.moveToFirst();
-                        }
-                    }
-                    if(!safeExplicitDebtExit)
-                        throw new IllegalArgumentException("العملية مرتبطة بتحويل أو دين؛ استخدم تعديلها المخصص");
-                }
+                if (fx.moveToFirst())
+                    throw new IllegalArgumentException("هذا تحويل بعملتين؛ تعديله بهذه الطريقة قد يغيّر الرصيدين بسعر صرف غير صحيح. لم تتغير البيانات.");
             }
-            String oldType; long amount; long oldSourceId; Long oldDestinationId; String currency; boolean affectsBalance; boolean baseAffectsBalance;
-            try (Cursor c = writable.rawQuery("SELECT type,amount_minor,account_id,destination_account_id,currency,affects_balance,base_affects_balance FROM transactions WHERE id=?", new String[]{String.valueOf(transactionId)})) {
+            String oldType; long amount; long oldSourceId; Long oldDestinationId; String currency; boolean affectsBalance; boolean baseAffectsBalance; long createdAt;
+            try (Cursor c = writable.rawQuery("SELECT type,amount_minor,account_id,destination_account_id,currency,affects_balance,base_affects_balance,created_at FROM transactions WHERE id=?", new String[]{String.valueOf(transactionId)})) {
                 if (!c.moveToFirst()) throw new IllegalArgumentException("العملية غير موجودة");
-                oldType = c.getString(0); amount = c.getLong(1); oldSourceId = c.getLong(2); oldDestinationId = c.isNull(3) ? null : c.getLong(3); currency = c.getString(4); affectsBalance = c.getInt(5) == 1; baseAffectsBalance = c.getInt(6) == 1;
+                oldType = c.getString(0); amount = c.getLong(1); oldSourceId = c.getLong(2); oldDestinationId = c.isNull(3) ? null : c.getLong(3); currency = c.getString(4); affectsBalance = c.getInt(5) == 1; baseAffectsBalance = c.getInt(6) == 1; createdAt=c.getLong(7);
             }
             if (!FinanceRules.EXPENSE.equals(newType) && !FinanceRules.INCOME.equals(newType) && !FinanceRules.TRANSFER.equals(newType))
                 throw new IllegalArgumentException("نوع العملية غير صحيح");
@@ -1884,16 +1859,14 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                     throw new IllegalArgumentException("التحويل متعدد العملات: احذفه بعد التأكد وأضف تحويلًا جديدًا لتغيير المبلغ أو الحسابات");
             }
             long oldBalanceImpact = postedBalanceImpact(writable, transactionId);
-            boolean preserveCapturedPosting=false;
-            if(oldType.equals(newType)&&oldSourceId==sourceId&&oldDestinationId==null&&destinationId==null){
-                try(Cursor captured=writable.rawQuery("SELECT source FROM transactions WHERE id=?",new String[]{String.valueOf(transactionId)})){
-                    preserveCapturedPosting=captured.moveToFirst()&&"CAPTURED".equals(captured.getString(0));
-                }
-            }
-            ensureDebtOpeningCanBeRemoved(writable, transactionId);
+            // Identical cash direction/accounts means classification only, including manual
+            // and captured historical postings. Preserve the exact prior impact.
+            boolean preserveCapturedPosting=oldType.equals(newType)&&oldSourceId==sourceId
+                    &&java.util.Objects.equals(oldDestinationId,destinationId);
+            boolean preserveDebtLedger=splitDebtTotalsMatch(writable,transactionId,splits);
+            if (!preserveDebtLedger) ensureDebtOpeningCanBeRemoved(writable, transactionId);
             if (affectsBalance&&!preserveCapturedPosting) reverseBalanceEffect(writable, oldType, oldBalanceImpact, oldSourceId, oldDestinationId);
-            List<Long> affectedDebts = removeDebtMovementsForTransaction(writable, transactionId);
-            // A fully repaid debt must reopen before a revised PAYMENT can be allocated to it.
+            List<Long> affectedDebts = preserveDebtLedger ? new ArrayList<>() : removeDebtMovementsForTransaction(writable, transactionId);
             for (Long debtId : affectedDebts) recomputeDebt(writable, debtId);
             writable.delete("transaction_splits", "transaction_id=?", new String[]{String.valueOf(transactionId)});
             ContentValues cv = new ContentValues(); cv.put("type", newType); cv.put("account_id", sourceId);
@@ -1922,17 +1895,17 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 else item.amountMinor = Math.addExact(item.amountMinor, split.amountMinor);
             }
             // Debt OPEN first, then payments; every action is in the same database transaction.
-            for (int stage=0; stage<2; stage++) for (Models.SplitInput split : groupedDebt.values()) {
+            if (!preserveDebtLedger) for (int stage=0; stage<2; stage++) for (Models.SplitInput split : groupedDebt.values()) {
                 if ((stage == 0) != FinanceRules.SPECIAL_DEBT.equals(split.specialKind)) continue;
                 if (stage == 0) {
                     long debtId = findOrCreateOpenDebt(writable, split.debtPersonId, split.debtDirection,
-                            currency, "جزء من: " + transactionId, System.currentTimeMillis());
+                            currency, "جزء من: " + transactionId, createdAt);
                     insertDebtMovement(writable, debtId, transactionId, "OPEN", split.amountMinor,
-                            System.currentTimeMillis(), "جزء من عملية مقسمة");
+                            createdAt, "جزء من عملية مقسمة");
                     recomputeDebt(writable, debtId);
                 } else {
                     allocatePayment(writable, split.debtPersonId, split.debtDirection, currency, transactionId,
-                            split.amountMinor, System.currentTimeMillis(), "سداد من عملية مقسمة");
+                            split.amountMinor, createdAt, "سداد من عملية مقسمة");
                 }
             }
             if (baseAffectsBalance&&!preserveCapturedPosting) {
@@ -1945,6 +1918,23 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             BalanceWidgetProvider.updateAll(appContext);
             BudgetAlertManager.checkAll(appContext);
         }
+    }
+
+    /** Compare requested debt totals with actual linked ledger movements, not UI labels.
+     *  Ordinary category changes and identical debt groups must not recreate payments,
+     *  reopen debts, change historical dates or invalidate dependent payments. */
+    private static boolean splitDebtTotalsMatch(SQLiteDatabase db,long transactionId,List<Models.SplitInput> splits) {
+        Map<String,Long> requested=new LinkedHashMap<>();
+        if(splits!=null) for(Models.SplitInput part:splits) if(part.specialKind!=null) {
+            String kind=FinanceRules.SPECIAL_DEBT.equals(part.specialKind)?"OPEN":"PAYMENT";
+            String key=kind+":"+part.debtDirection+":"+part.debtPersonId;
+            requested.put(key,Math.addExact(requested.containsKey(key)?requested.get(key):0L,part.amountMinor));
+        }
+        Map<String,Long> actual=new LinkedHashMap<>();
+        try(Cursor c=db.rawQuery("SELECT m.kind,d.direction,d.person_id,SUM(m.amount_minor) FROM debt_movements m JOIN debts d ON d.id=m.debt_id WHERE m.transaction_id=? GROUP BY m.kind,d.direction,d.person_id",new String[]{String.valueOf(transactionId)})) {
+            while(c.moveToNext()) actual.put(c.getString(0)+":"+c.getString(1)+":"+c.getLong(2),c.getLong(3));
+        }
+        return actual.equals(requested);
     }
 
     public long addDebtPerson(String name) {
@@ -2572,7 +2562,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "WHERE m.transaction_id=? AND m.kind='OPEN' GROUP BY m.debt_id";
         try (Cursor c = readable.rawQuery(sql, new String[]{String.valueOf(transactionId), String.valueOf(transactionId)})) {
             while (c.moveToNext()) if (c.getLong(2) > c.getLong(1))
-                throw new IllegalArgumentException("لا يمكن تغيير أو حذف أصل هذا الدين بعد تسجيل سداد عليه. عدّل أو احذف حركات السداد أولًا.");
+                throw new IllegalArgumentException("إزالة أصل الدين ستجعل مجموع السداد المسجّل أكبر من الأصل المتبقي. راجع حركات السداد المرتبطة أولًا؛ لم تتغير العملية أو الأرصدة.");
         }
     }
 
