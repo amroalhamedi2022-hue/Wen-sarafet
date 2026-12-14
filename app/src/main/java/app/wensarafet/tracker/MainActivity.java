@@ -1379,7 +1379,15 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,"لتغيير تحويل عملتين: احذفه بعد المراجعة ثم سجّل التحويل الصحيح؛ الحذف يعكس الرصيدين",Toast.LENGTH_LONG).show();
             return;
         }
-        if (tx.specialKind != null) { showEditDebtTransactionDialog(tx); return; }
+        if (tx.specialKind != null) {
+            if (FinanceRules.EXPENSE.equals(tx.type)) {
+                new AlertDialog.Builder(this).setTitle("تعديل حركة الدين")
+                    .setItems(new String[]{"تعديل الدين أو تصنيفه","تقسيم العملية"},(d,which)->{
+                        if(which==0)showEditDebtTransactionDialog(tx);else showSplitTransactionDialog(tx);
+                    }).setNegativeButton("إلغاء",null).show();
+            } else showEditDebtTransactionDialog(tx);
+            return;
+        }
         // Owner-requested: no amount/note editor in the generic edit menu.
         // Keep all financial mutation methods untouched in the Safe Zone.
         String[] options = {"مصروف — اختيار تصنيف", "دخل — اختيار تصنيف",
@@ -1466,7 +1474,7 @@ public final class MainActivity extends Activity {
         RadioButton receivable=new RadioButton(this);receivable.setText("إلي");RadioButton payable=new RadioButton(this);payable.setText("عليّ");directionGroup.addView(receivable);directionGroup.addView(payable);
         if(FinanceRules.DEBT_RECEIVABLE.equals(tx.debtDirection))receivable.setChecked(true);else payable.setChecked(true);
         form.addView(label("اتجاه الدين"));form.addView(directionGroup,fieldParams());
-        form.addView(Ui.text(this,"تغيير التصنيف يفصل العملية عن دفتر الدين، لكنه لا يغيّر المال المدفوع أو المستلم من الحساب. إذا وُجد سداد مرتبط بأصل الدين فلن يُسمح بفك الارتباط حتى تراجعه.",12,Ui.MUTED,false));
+        form.addView(Ui.text(this,"تغيير التصنيف يفصل العملية عن دفتر الدين ولا يغيّر المال المدفوع أو المستلم. إذا صار السداد أكبر من أصل الدين المتبقي فستحتاج لمراجعة السداد المرتبط.",12,Ui.MUTED,false));
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.addView(form);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("تعديل حركة الدين").setView(scroll).setNeutralButton("تغيير التصنيف",null).setNegativeButton("إلغاء",null).setPositiveButton("حفظ",null).create();
         dialog.setOnShowListener(x->{dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{try{Long value=Money.parseMinor(amount.getText().toString());if(value==null||value<=0)throw new IllegalArgumentException("اكتب مبلغًا صحيحًا");String direction=receivable.isChecked()?FinanceRules.DEBT_RECEIVABLE:FinanceRules.DEBT_PAYABLE;db.updateDebtTransaction(tx.id,value,people.get(person.getSelectedItemPosition()).id,direction);dialog.dismiss();showMain(transactionsTab);}catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}});
@@ -1479,14 +1487,69 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < categories.size(); i++) labels[i] = categories.get(i).displayName();
         String title = FinanceRules.EXPENSE.equals(type) ? "اختر تصنيف المصروف" : "اختر تصنيف الدخل";
         new AlertDialog.Builder(this).setTitle(title).setItems(labels, (d, which) -> {
-            try {
-                if(tx.specialKind != null)
-                    db.reclassifyDebtTransactionToCategory(tx.id,type,tx.accountId,categories.get(which).id);
-                else
-                    db.reclassifyTransaction(tx.id, type, tx.accountId, null, categories.get(which).id, new ArrayList<>());
-                Toast.makeText(this, "تم تحديث التصنيف والحساب", Toast.LENGTH_SHORT).show(); showMain(transactionsTab);
-            } catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
+            Runnable save=()->{
+                try {
+                    if(tx.specialKind != null && tx.type.equals(type))
+                        db.reclassifyDebtTransactionToCategory(tx.id,type,tx.accountId,categories.get(which).id);
+                    else
+                        db.reclassifyTransaction(tx.id,type,tx.accountId,null,categories.get(which).id,new ArrayList<>());
+                    Toast.makeText(this,"تم تحديث التصنيف والحساب",Toast.LENGTH_SHORT).show();showMain(transactionsTab);
+                }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+            };
+            String warning="";
+            if(tx.specialKind!=null || tx.hasSplits)
+                warning+="سيُستبدل التصنيف والتقسيم السابق بتصنيف واحد. أي مبالغ مرتبطة بالديون ستُفصل ويُعاد احتساب المتبقي منها.\n";
+            if(!type.equals(tx.type))
+                warning+="سيتغيّر اتجاه العملية أو نوعها، وسيُعاد احتساب أثرها المالي على الحسابات.";
+            else if(!warning.isEmpty())
+                warning+="لن يتغير المبلغ المدفوع أو المستلم من الحساب.";
+            confirmOwnerChange(warning,save);
         }).setNegativeButton("إلغاء", null).show();
+    }
+
+    private void confirmOwnerChange(String warning,Runnable save) {
+        if(warning==null || warning.isEmpty()){save.run();return;}
+        new AlertDialog.Builder(this).setTitle("تنبيه قبل الحفظ").setMessage(warning)
+            .setNegativeButton("رجوع",null).setPositiveButton("حفظ التعديل",(d,w)->save.run()).show();
+    }
+
+    private static void addDebtTotal(Map<String,Long> totals,String key,long amount) {
+        totals.put(key,Math.addExact(totals.containsKey(key)?totals.get(key):0L,amount));
+    }
+
+    private static String debtSplitLabel(String kind,String person) {
+        return (FinanceRules.SPECIAL_DEBT.equals(kind)?"أصل دين — ":"سداد دين — ")+person;
+    }
+
+    private String splitChangeWarning(Models.Transaction tx,List<Models.SplitDetail> existing,
+            List<Models.SplitInput> parts,List<Models.DebtPerson> people) {
+        Map<String,Long> before=new LinkedHashMap<>(),after=new LinkedHashMap<>();
+        Map<String,String> names=new LinkedHashMap<>();
+        if(tx.specialKind!=null && tx.debtPersonId!=null) {
+            String key=tx.specialKind+":"+tx.debtDirection+":"+tx.debtPersonId;
+            addDebtTotal(before,key,tx.amountMinor);names.put(key,debtSplitLabel(tx.specialKind,tx.debtPersonName));
+        }
+        for(Models.SplitDetail part:existing)if(part.specialKind!=null) {
+            String key=part.specialKind+":"+part.debtDirection+":"+part.debtPersonId;
+            addDebtTotal(before,key,part.amountMinor);names.put(key,debtSplitLabel(part.specialKind,part.debtPersonName));
+        }
+        for(Models.SplitInput part:parts)if(part.specialKind!=null) {
+            String key=part.specialKind+":"+part.debtDirection+":"+part.debtPersonId;
+            addDebtTotal(after,key,part.amountMinor);
+            for(Models.DebtPerson p:people)if(part.debtPersonId!=null&&p.id==part.debtPersonId)
+                names.put(key,debtSplitLabel(part.specialKind,p.name));
+        }
+        if(before.equals(after))return "";
+        StringBuilder warning=new StringBuilder("سيتغير دفتر الديون كما يلي:\n");
+        for(String key:names.keySet()){
+            long old=before.containsKey(key)?before.get(key):0L;
+            long next=after.containsKey(key)?after.get(key):0L;
+            if(old!=next)warning.append(names.get(key)).append(": ").append(Money.format(old,tx.currency))
+                .append(" ← ").append(Money.format(next,tx.currency)).append("\n");
+        }
+        warning.append("مجموع العملية يبقى ").append(Money.format(tx.amountMinor,tx.currency))
+            .append("، ولن يتغير رصيد الحساب بسبب هذا التقسيم.");
+        return warning.toString();
     }
 
     private void showSplitTransactionDialog(Models.Transaction tx) {
@@ -1511,6 +1574,12 @@ public final class MainActivity extends Activity {
         LinearLayout rowsBox = Ui.column(this); form.addView(rowsBox);
         if (existing.isEmpty()) {
             addDebtSplitRow(rowsBox, rows, categories, people); addDebtSplitRow(rowsBox, rows, categories, people);
+            if(tx.specialKind!=null && tx.debtPersonId!=null) {
+                SplitRowRef first=rows.get(0);
+                first.mode.setSelection(FinanceRules.SPECIAL_DEBT.equals(tx.specialKind)?1:2);
+                for(int i=0;i<people.size();i++)if(people.get(i).id==tx.debtPersonId)first.person.setSelection(i);
+                first.amount.setText(SplitRemainderUi.formatMinor(tx.amountMinor));
+            }
         } else for (Models.SplitDetail split : existing) {
             addDebtSplitRow(rowsBox, rows, categories, people);
             SplitRowRef row = rows.get(rows.size() - 1);
@@ -1550,8 +1619,12 @@ public final class MainActivity extends Activity {
                     amounts.add(value);
                 }
                 if (!FinanceRules.splitsMatch(tx.amountMinor, amounts)) throw new IllegalArgumentException("مجموع الأجزاء لا يساوي مبلغ العملية");
-                db.reclassifyTransaction(tx.id, FinanceRules.EXPENSE, tx.accountId, null, null, parts);
-                dialog.dismiss(); Toast.makeText(this, "تم حفظ التقسيم وتحديث العملية", Toast.LENGTH_SHORT).show(); showMain(transactionsTab);
+                confirmOwnerChange(splitChangeWarning(tx,existing,parts,people),()->{
+                    try {
+                        db.reclassifyTransaction(tx.id,FinanceRules.EXPENSE,tx.accountId,null,null,parts);
+                        dialog.dismiss();Toast.makeText(this,"تم حفظ التقسيم وتحديث العملية",Toast.LENGTH_SHORT).show();showMain(transactionsTab);
+                    }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
+                });
             } catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
         }));
         showRippleDialog(dialog);
@@ -1742,7 +1815,7 @@ public final class MainActivity extends Activity {
             if (from.id == to.id) { Toast.makeText(this, "اختر حسابين مختلفين", Toast.LENGTH_SHORT).show(); return; }
             try {
                 List<Models.Transaction> candidates=db.postedTransferCandidates(tx.id,from.id,to.id);
-                if(candidates.isEmpty()){finishPostedTransfer(tx,from,to,null,dialog);return;}
+                if(candidates.isEmpty()){confirmOwnerChange("سيُعاد احتساب أثر العملية على الحساب المصدر والمستلم. تأكد أن العملية ليست حوالة مسجلة سابقًا.",()->finishPostedTransfer(tx,from,to,null,dialog));return;}
                 String[] choices=new String[candidates.size()+1];
                 for(int i=0;i<candidates.size();i++){
                     Models.Transaction leg=candidates.get(i);
