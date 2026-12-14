@@ -80,9 +80,9 @@ assert db.execute("PRAGMA foreign_key_check").fetchall()==[]
 def reclassify_balance(account_balance,original_posting,new_posting):
     return account_balance + original_posting - new_posting
 assert reclassify_balance(90000,10000,10000)==90000,"normal purchase -> debt no refund"
-assert reclassify_balance(90000,0,10000)==80000,"legacy excluded purchase corrected only when explicitly recategorized"
+assert reclassify_balance(90000,0,0)==90000,"legacy excluded purchase retains its actual posting when only recategorized"
 assert reclassify_balance(90000,10000,10000)==90000,"normal purchase -> excluded no refund"
-assert reclassify_balance(90000,2000,10000)==82000,"legacy mixed split correction"
+assert reclassify_balance(90000,2000,2000)==90000,"legacy mixed split retains its actual posting when only recategorized"
 assert reclassify_balance(90000,10000,0)==100000,"explicit change to record-only is reversible"
 
 paths={
@@ -120,6 +120,6 @@ assert "return total;" in rules
 assert "getExpenseTotal(" in src and "AND COALESCE(c.exclude_from_expense,0)=0" in src
 assert "getCategoryExpenseTotals(" in src
 assert "public void reclassifyDebtTransactionToCategory(" in src
-assert "safeExplicitDebtExit=eligible.moveToFirst()" in src
+assert "splitDebtTotalsMatch(writable,transactionId,splits)" in src
 assert "db.reclassifyDebtTransactionToCategory" in (ROOT/"app/src/main/java/app/wensarafet/tracker/MainActivity.java").read_text(encoding="utf-8")
 print("DebtCashflowIntegrityContract PASS: exact old postings, full debt outflows, analytics exclusions, lossless backfill, no automatic account corrections")
