@@ -144,6 +144,17 @@ public final class Wen230InstrumentedTest {
     @Test public void contextualPanelClosesOnceAndNativeBackDismisses(){
         try(androidx.test.core.app.ActivityScenario<MainActivity> scenario=
                 androidx.test.core.app.ActivityScenario.launch(MainActivity.class)){
+            // The production startup integrity worker may replace the whole page.
+            // Wait for it to finish before attaching the anchor; never bypass activation.
+            AtomicReference<Boolean> started=new AtomicReference<>(false);
+            for(int i=0;i<100&&!started.get();i++){
+                scenario.onActivity(activity->{
+                    try{java.lang.reflect.Field f=MainActivity.class.getDeclaredField("startupResolved");f.setAccessible(true);started.set(f.getBoolean(activity));}
+                    catch(ReflectiveOperationException e){throw new AssertionError(e);}
+                });
+                if(!started.get())android.os.SystemClock.sleep(100);
+            }
+            assertTrue("Startup resolved before testing window focus",started.get());
             AtomicInteger callbacks=new AtomicInteger();
             AtomicReference<WenContextualDialog> first=new AtomicReference<>();
             AtomicReference<TextView> anchor=new AtomicReference<>();
@@ -172,7 +183,16 @@ public final class Wen230InstrumentedTest {
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
             assertNotNull(platformDialog.get());assertTrue(platformDialog.get().isShowing());
-            InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+            AtomicReference<Boolean> focused=new AtomicReference<>(false);
+            for(int i=0;i<30&&!focused.get();i++){
+                scenario.onActivity(activity->focused.set(platformDialog.get().getWindow().getDecorView().hasWindowFocus()));
+                if(!focused.get())android.os.SystemClock.sleep(100);
+            }
+            assertTrue("Contextual window receives platform input",focused.get());
+            try(java.io.InputStream stream=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                    InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand("input keyevent 4"))){
+                while(stream.read()!=-1){}
+            }catch(java.io.IOException e){throw new AssertionError(e);}
             for(int i=0;i<20&&platformDialog.get().isShowing();i++)android.os.SystemClock.sleep(100);
             assertFalse("Platform Back must dismiss contextual panel",platformDialog.get().isShowing());
         }

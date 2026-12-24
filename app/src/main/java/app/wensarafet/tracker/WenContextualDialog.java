@@ -27,7 +27,17 @@ final class WenContextualDialog {
     private boolean ready,closing;
     WenContextualDialog(Activity activity,View source,ScrollView content){
         this.activity=activity;this.source=source;
-        dialog=new Dialog(activity);dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog=new Dialog(activity){
+            @Override public void onBackPressed(){WenContextualDialog.this.close(null);}
+        };
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        // Physical/software Back key fallback; API 33/34 gesture callbacks below
+        // still own predictive gesture progress, cancel and commit.
+        dialog.setOnKeyListener((d,key,event)->{
+            if(key!=android.view.KeyEvent.KEYCODE_BACK)return false;
+            if(event.getAction()==android.view.KeyEvent.ACTION_UP&&!event.isCanceled())close(null);
+            return true;
+        });
         root=new FrameLayout(activity);
         panel=Ui.column(activity);panel.setBackground(Ui.rounded(Ui.SURFACE,24,activity));
         panel.setClipToOutline(true);panel.setClickable(true);

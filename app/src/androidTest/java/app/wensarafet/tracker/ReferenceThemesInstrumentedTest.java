@@ -89,8 +89,8 @@ public final class ReferenceThemesInstrumentedTest {
             assertEquals("Outside the round plus button must remain transparent",
                     0, Color.alpha(circle.getPixel(0, 0)));
             assertTrue("Neutral bubble transmits the actual background",
-                    Color.alpha(circle.getPixel(80, 80)) > 100
-                            && Color.alpha(circle.getPixel(80, 80)) < 255);
+                    Color.alpha(circle.getPixel(80, 80)) >= 30
+                            && Color.alpha(circle.getPixel(80, 80)) <= 60);
             Bitmap bg = draw(Ui.glassScreenBackground(ctx), 480, 800);
             assertTrue("Golden Bloom uses a warm colour palette",
                     Color.red(bg.getPixel(80, 60)) > Color.blue(bg.getPixel(80, 60)));
@@ -296,7 +296,11 @@ public final class ReferenceThemesInstrumentedTest {
 
     private static void assertNeutralTranslucent(int pixel) {
         assertTrue("Glass must transmit the scene", Color.alpha(pixel) > 0 && Color.alpha(pixel) < 255);
-        assertEquals(Color.red(pixel), Color.green(pixel));
-        assertEquals(Color.green(pixel), Color.blue(pixel));
+        // Earlier shared FAB lens deliberately uses a near-neutral cool tint
+        // (#F0F5F8) in dark mode and low alpha. Premultiplied bitmap rounding
+        // can add a few levels. Keep a strict bound to reject theme colouring.
+        int high=Math.max(Color.red(pixel),Math.max(Color.green(pixel),Color.blue(pixel)));
+        int low=Math.min(Color.red(pixel),Math.min(Color.green(pixel),Color.blue(pixel)));
+        assertTrue("No saturated theme pigment in shared glass",high-low<=18);
     }
 }

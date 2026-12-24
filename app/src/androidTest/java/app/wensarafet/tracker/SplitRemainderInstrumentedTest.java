@@ -359,10 +359,14 @@ public final class SplitRemainderInstrumentedTest {
                     originalNav.addView(tabs[i]);
                 }
                 NavigationVisualDecorator.install(originalNav, tabs, 2);
-                assertEquals(4, originalNav.getChildCount());
+                // Since the earlier unified-glass release even legacy palettes use
+                // a shared dock. Verify native controls rather than the obsolete hierarchy.
+                assertEquals(1, originalNav.getChildCount());
+                LinearLayout tabContent=originalNav.findViewWithTag("wen_glass_tab_content");
+                assertNotNull(tabContent);assertEquals(4,tabContent.getChildCount());
                 for (int i = 0; i < tabs.length; i++) {
-                    assertSame("Non-Liquid legacy layout must be unmodified",
-                            tabs[i], originalNav.getChildAt(i));
+                    assertSame("Original legacy tab and click listener must survive",
+                            tabs[i], tabContent.getChildAt(i));
                     tabs[i].performClick();
                 }
                 assertEquals(4, calls[0]);
@@ -395,7 +399,7 @@ public final class SplitRemainderInstrumentedTest {
         FinanceDbHelper helper = new FinanceDbHelper(context);
         try {
             SQLiteDatabase sqlite = helper.getWritableDatabase();
-            assertEquals("v16 financial database schema", 16, sqlite.getVersion());
+            assertEquals("v17 additive financial database schema", 17, sqlite.getVersion());
             Models.Account account = sampleIlsAccount(helper);
             sqlite.execSQL("UPDATE accounts SET balance_minor=? WHERE id=?",
                     new Object[]{15000L, account.id});
