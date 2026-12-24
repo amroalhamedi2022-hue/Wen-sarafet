@@ -46,11 +46,11 @@ assert "return layeredBackground" not in factory.split("glassHeaderBackground(Co
 assert "setContentDescription(\"رجوع\")" in header
 assert "title.setAutoSizeTextTypeUniformWithConfiguration(16,22,1," in header
 
-assert "categoryMonthlyHistoryCard(category,currency,startInclusive)" in category
+assert "categoryMonthlyHistoryCard(category,currency,CategoryMonthStore.realMonthStart(endExclusive))" in category
 assert "content.addView(categoryCheckpointCard(category,currency,startInclusive,endExclusive))" in category
 assert "content.addView(categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive))" in category
 assert category.index("categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive)") < category.index(
-    "categoryMonthlyHistoryCard(category,currency,startInclusive)")
+    "categoryMonthlyHistoryCard(category,currency,CategoryMonthStore.realMonthStart(endExclusive))")
 assert 'names.addView(Ui.text(this,"تحليل آخر 6 أشهر"' in category
 assert "months.setVisibility(View.GONE);" in category
 assert "if(expanded && months.getChildCount()==0)" in category
@@ -61,7 +61,7 @@ assert "Math.min(760,availableDp)" in category
 assert "getExpenseTransactionsByCategory" in category
 assert "Money.format(visibleTotal,currency)" in category
 
-assert "long spent=category.amountMinor;" in budget, "Budget uses untouched whole-month total"
+assert "long spent=categoryCheckpointExpenseTotal(category.categoryId,currency,CategoryMonthStore.realMonthStart(endExclusive),endExclusive);" in budget, "Budget uses untouched whole-month total"
 assert "double ratio=Math.min(1.0,(double)spent/cap);" in budget
 assert "Math.max(0,(int)(track.getWidth()*ratio))" in budget
 assert "categoryCheckpointExpenseTotal(category.categoryId,currency," in checkpoint
