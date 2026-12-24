@@ -9,6 +9,7 @@ allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJourna
 allowed.add("app/src/main/AndroidManifest.xml")
 allowed.update({"app/src/androidTest/java/app/wensarafet/tracker/Wen228InstrumentedTest.java","app/src/androidTest/java/app/wensarafet/tracker/Wen230InstrumentedTest.java"})
 allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("SplitRemainderInstrumentedTest","ThemeCatalogueInstrumentedTest","ReferenceThemesInstrumentedTest")})
+allowed.update({"app/src/debug/AndroidManifest.xml","app/src/debug/java/app/wensarafet/tracker/WenMotionTestHostActivity.java"})
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
 assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 36").replace('versionName "2.2.9"','versionName "2.3.0"')

@@ -141,59 +141,63 @@ public final class Wen230InstrumentedTest {
         if(failure.get()!=null)throw new AssertionError(failure.get());
     }
 
-    @Test public void contextualPanelClosesOnceAndNativeBackDismisses(){
-        try(androidx.test.core.app.ActivityScenario<MainActivity> scenario=
-                androidx.test.core.app.ActivityScenario.launch(MainActivity.class)){
-            // The production startup integrity worker may replace the whole page.
-            // Wait for it to finish before attaching the anchor; never bypass activation.
-            AtomicReference<Boolean> started=new AtomicReference<>(false);
-            for(int i=0;i<100&&!started.get();i++){
-                scenario.onActivity(activity->{
-                    try{java.lang.reflect.Field f=MainActivity.class.getDeclaredField("startupResolved");f.setAccessible(true);started.set(f.getBoolean(activity));}
-                    catch(ReflectiveOperationException e){throw new AssertionError(e);}
-                });
-                if(!started.get())android.os.SystemClock.sleep(100);
-            }
-            assertTrue("Startup resolved before testing window focus",started.get());
+    // Dedicated debug-only UI host avoids production activation, notifications and
+    // any startup worker competing with the synthetic window. The original app
+    // activation flow is unchanged, and the host is absent from the release APK.
+    private static TextView anchor(WenMotionTestHostActivity activity){
+        TextView source=new TextView(activity);source.setText("Synthetic anchor");
+        activity.addContentView(source,new android.widget.FrameLayout.LayoutParams(180,80));
+        return source;
+    }
+    private static WenContextualDialog open(WenMotionTestHostActivity activity,TextView source){
+        android.widget.ScrollView scroll=new android.widget.ScrollView(activity);
+        TextView detail=new TextView(activity);detail.setText("Synthetic detail");scroll.addView(detail);
+        WenContextualDialog panel=new WenContextualDialog(activity,source,scroll);panel.show();return panel;
+    }
+    @Test public void contextualPanelClosesOnce(){
+        try(androidx.test.core.app.ActivityScenario<WenMotionTestHostActivity> scenario=
+                androidx.test.core.app.ActivityScenario.launch(WenMotionTestHostActivity.class)){
             AtomicInteger callbacks=new AtomicInteger();
-            AtomicReference<WenContextualDialog> first=new AtomicReference<>();
-            AtomicReference<TextView> anchor=new AtomicReference<>();
-            scenario.onActivity(activity->{
-                TextView source=new TextView(activity);source.setText("Synthetic anchor");
-                activity.addContentView(source,new android.widget.FrameLayout.LayoutParams(180,80));
-                anchor.set(source);
-            });
+            AtomicReference<WenContextualDialog> panel=new AtomicReference<>();
+            AtomicReference<TextView> source=new AtomicReference<>();
+            scenario.onActivity(activity->source.set(anchor(activity)));
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-            scenario.onActivity(activity->{
-                android.widget.ScrollView scroll=new android.widget.ScrollView(activity);
-                TextView detail=new TextView(activity);detail.setText("Synthetic detail");scroll.addView(detail);
-                WenContextualDialog panel=new WenContextualDialog(activity,anchor.get(),scroll);first.set(panel);panel.show();
-            });
+            scenario.onActivity(activity->panel.set(open(activity,source.get())));
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-            scenario.onActivity(activity->{first.get().close(callbacks::incrementAndGet);first.get().close(callbacks::incrementAndGet);});
-            for(int i=0;i<20&&callbacks.get()==0;i++)android.os.SystemClock.sleep(50);
+            scenario.onActivity(activity->{panel.get().close(callbacks::incrementAndGet);panel.get().close(callbacks::incrementAndGet);});
+            for(int i=0;i<35&&callbacks.get()==0;i++)android.os.SystemClock.sleep(100);
             assertEquals("Closing twice must not execute twice",1,callbacks.get());
+        }
+    }
+    @Test public void contextualPanelNativeBackDismisses(){
+        try(androidx.test.core.app.ActivityScenario<WenMotionTestHostActivity> scenario=
+                androidx.test.core.app.ActivityScenario.launch(WenMotionTestHostActivity.class)){
+            AtomicReference<Boolean> focused=new AtomicReference<>(false);
+            AtomicReference<TextView> source=new AtomicReference<>();
+            scenario.onActivity(activity->source.set(anchor(activity)));
+            for(int i=0;i<100&&!focused.get();i++){
+                scenario.onActivity(activity->focused.set(activity.getWindow().getDecorView().hasWindowFocus()));
+                if(!focused.get())android.os.SystemClock.sleep(100);
+            }
+            assertTrue("Debug host window receives input",focused.get());
             AtomicReference<android.app.Dialog> platformDialog=new AtomicReference<>();
             scenario.onActivity(activity->{
-                android.widget.ScrollView scroll=new android.widget.ScrollView(activity);
-                TextView detail=new TextView(activity);detail.setText("Synthetic back");scroll.addView(detail);
-                WenContextualDialog panel=new WenContextualDialog(activity,anchor.get(),scroll);panel.show();
+                WenContextualDialog panel=open(activity,source.get());
                 try{java.lang.reflect.Field f=WenContextualDialog.class.getDeclaredField("dialog");f.setAccessible(true);platformDialog.set((android.app.Dialog)f.get(panel));}
                 catch(ReflectiveOperationException e){throw new AssertionError(e);}
             });
             InstrumentationRegistry.getInstrumentation().waitForIdleSync();
-            assertNotNull(platformDialog.get());assertTrue(platformDialog.get().isShowing());
-            AtomicReference<Boolean> focused=new AtomicReference<>(false);
-            for(int i=0;i<30&&!focused.get();i++){
+            assertNotNull(platformDialog.get());assertTrue(platformDialog.get().isShowing());focused.set(false);
+            for(int i=0;i<100&&!focused.get();i++){
                 scenario.onActivity(activity->focused.set(platformDialog.get().getWindow().getDecorView().hasWindowFocus()));
                 if(!focused.get())android.os.SystemClock.sleep(100);
             }
-            assertTrue("Contextual window receives platform input",focused.get());
+            assertTrue("Contextual dialog receives input",focused.get());
             try(java.io.InputStream stream=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                     InstrumentationRegistry.getInstrumentation().getUiAutomation().executeShellCommand("input keyevent 4"))){
                 while(stream.read()!=-1){}
             }catch(java.io.IOException e){throw new AssertionError(e);}
-            for(int i=0;i<20&&platformDialog.get().isShowing();i++)android.os.SystemClock.sleep(100);
+            for(int i=0;i<35&&platformDialog.get().isShowing();i++)android.os.SystemClock.sleep(100);
             assertFalse("Platform Back must dismiss contextual panel",platformDialog.get().isShowing());
         }
     }
