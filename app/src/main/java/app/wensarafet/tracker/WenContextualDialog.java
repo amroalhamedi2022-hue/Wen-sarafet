@@ -48,7 +48,7 @@ final class WenContextualDialog {
         Window w=dialog.getWindow();if(w==null)return;
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         w.setLayout(-1,-1);
-        panel.setAlpha(0f);WenTouchRipple.bindWindow(root);
+        panel.setAlpha(0f);for(int i=0;i<panel.getChildCount();i++)WenTouchRipple.bindWindow(panel.getChildAt(i));
         root.post(()->{
             if(!dialog.isShowing())return;
             int[] a=new int[2],b=new int[2];source.getLocationOnScreen(a);panel.getLocationOnScreen(b);

@@ -26,7 +26,7 @@ assert "PalestinianMobileNumber.normalize(c.getString(numberIndex))" in java
 assert "ContactsContract.CommonDataKinds.Phone.NUMBER" in java
 assert "ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME" in java
 assert "if(numberIndex<0)" in java
-assert "pendingContactPhone.setText(mobile.substring(2))" in java
+assert "pendingContactPhone.setText(mobile.substring(2),false)" in java
 assert 'PalestinianMobileNumber.normalize("05"+tail)' in java
 assert "widget_choose_contact" not in widget
 assert '"pick_contact",true' not in widget
