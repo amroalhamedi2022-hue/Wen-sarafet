@@ -268,6 +268,8 @@ final class UndoJournal {
                 result.add("رسالة "+available.getAsString("provider")+": قبل "+captureStatus(before)+" • بعد "+captureStatus(after));
             }else if(r.table.name.equals("transaction_splits")){
                 result.add("جزء عملية #"+r.id+": "+displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor"));
+            }else if(r.table.name.equals("retained_transactions")){
+                result.add("العملية #"+r.id+(after==null?" — ظاهرة في السجل":" — مخفية من السجل مع بقاء الأثر المالي"));
             }
         }
         if(result.isEmpty())result.add("تغيير موثّق في البيانات المرتبطة");

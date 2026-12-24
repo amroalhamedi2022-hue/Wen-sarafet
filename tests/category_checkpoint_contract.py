@@ -18,14 +18,14 @@ screen=j.split("private void showCategoryExpenseScreen(",1)[1].split(
 assert "content.addView(categoryCheckpointCard(category,currency,startInclusive,endExclusive))" in screen
 assert "activeCheckpoints.get(activeCheckpoints.size()-1)" in screen
 assert '"مصروف منذ آخر نقطة بداية"' in screen
-assert 'long spent=category.amountMinor;' in j
+assert 'long spent=categoryCheckpointExpenseTotal(category.categoryId,currency,CategoryMonthStore.realMonthStart(endExclusive),endExclusive);' in j
 assert "displayedAmount=categoryCheckpointExpenseTotal(item.categoryId,dashboardCurrency,from,endExclusive)" in j
-assert '"منذ نقطة البداية داخل هذا الشهر • إجمالي الشهر: "' in j
+assert '"منذ نقطة البداية • إجمالي الشهر: "' in j
 assert "content.addView(categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive))" in screen
 assert screen.index("categoryCheckpointCard(category,currency,startInclusive,endExclusive)") < screen.index(
     "categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive)")
 assert '"تحليل آخر 6 أشهر"' in screen
-assert "categoryMonthlyHistoryCard(category,currency,startInclusive)" in screen
+assert "categoryMonthlyHistoryCard(category,currency,CategoryMonthStore.realMonthStart(endExclusive))" in screen
 assert "months.setVisibility(View.GONE)" in screen
 assert 'db.getCategoryExpenseTotals(currency,first,last)' in screen
 assert "db.getExpenseTransactionsByCategory(currency," in screen
@@ -42,7 +42,7 @@ for text in [
     "لن يتغير أي رصيد أو دين أو استهلاك الميزانية الشهرية",
 ]:
     assert text in screen,text
-assert "long spent=category.amountMinor;" in j, "monthly budget must retain original full-month total"
+assert "long spent=categoryCheckpointExpenseTotal(category.categoryId,currency,CategoryMonthStore.realMonthStart(endExclusive),endExclusive);" in j, "monthly budget must retain original full-month total"
 assert 'getSharedPreferences(PREFS,Context.MODE_PRIVATE)' in store
 assert '"category_analysis_checkpoints"' in store and '"category_analysis_checkpoints"' in codec
 assert "SharedPreferences" in store and "SQLiteDatabase" not in store

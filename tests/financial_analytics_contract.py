@@ -10,10 +10,15 @@ src=(Path(__file__).resolve().parents[1]/'app/src/main/java/app/wensarafet/track
 def java_strings(value):
     return ''.join(json.loads(token) for token in re.findall(r'"(?:\\.|[^"\\])*"',value))
 
-income_method=src.split('public long getIncomeTotal(',1)[1].split('public long getExpenseTotal',1)[0]
-income_base=java_strings(income_method.split('(receivedOnly?',1)[0].split('String sql=',1)[1])
-income_received=income_base+"AND c.name='حوالة مستلمة'"
-income_earned=income_base+"AND c.name!='حوالة مستلمة'"
+def income_items(only):
+    method=src.split("private static String incomeReportItemsSql(boolean receivedOnly)",1)[1].split("private static String[] incomeReportArgs",1)[0]
+    pred=java_strings(method.split("String predicate=",1)[1].split("(receivedOnly?",1)[0])
+    choices=re.findall(r'"(?:\\.|[^"\\])*"',method.split("(receivedOnly?",1)[1].split(";",1)[0])
+    parts=method.split("return ",1)[1].split(";",1)[0].split("predicate")
+    return (pred+json.loads(choices[0 if only else 1])).join(java_strings(part) for part in parts)
+
+income_received="SELECT COALESCE(SUM(value),0) FROM ("+income_items(True)+")"
+income_earned="SELECT COALESCE(SUM(value),0) FROM ("+income_items(False)+")"
 
 expense_method=src.split('public long getExpenseTotal(',1)[1].split('public List<Models.CategoryTotal>',1)[0]
 expense_sql=java_strings(expense_method.split('String sql =',1)[1].split(';',1)[0])
@@ -35,7 +40,7 @@ INSERT INTO transactions VALUES
  (8,'TRANSFER',800,'ILS',NULL,NULL,100);
 INSERT INTO transaction_splits VALUES(1,3,1,100,NULL),(2,3,NULL,200,'DEBT');
 ''')
-args=('INCOME','ILS','0','1000')
+args=('INCOME','ILS','0','1000')*2
 assert c.execute(income_earned,args).fetchone()[0]==500
 assert c.execute(income_received,args).fetchone()[0]==600
 expense_args=('EXPENSE','ILS','0','1000','EXPENSE','ILS','0','1000')

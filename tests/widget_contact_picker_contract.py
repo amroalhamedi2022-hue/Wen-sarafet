@@ -11,7 +11,13 @@ tree=ET.parse(layout)
 ns="{http://schemas.android.com/apk/res/android}"
 picker=[node for node in tree.iter() if node.attrib.get(ns+"id")=="@+id/widget_choose_contact"]
 assert len(picker)==0
-assert "android.permission.READ_CONTACTS" not in manifest
+assert "android.permission.READ_CONTACTS" in manifest
+assert "enableSuggestions.setOnClickListener(v->requestPermissions(" in java
+assert "if(!hasContactPermission()||text.isEmpty()" in java
+assert "Executors.newSingleThreadExecutor()" in java
+assert "suggestionsHandler.postDelayed(pendingSuggestion,90L)" in java
+assert "phone.hasFocus()" in java
+assert "suggestionsWorker.shutdownNow()" in java
 assert "android.permission.WRITE_CONTACTS" not in manifest
 assert "Intent.ACTION_PICK" in java
 assert "ContactsContract.CommonDataKinds.Phone.CONTENT_URI" in java

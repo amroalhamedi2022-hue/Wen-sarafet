@@ -17,7 +17,7 @@ assert "available.excludeFromExpense" in analytics
 assert "filteredCategories" not in analytics
 assert "categoryAnalysisRow(empty,max" in analytics
 assert "categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive)" in detail
-assert "categoryMonthlyHistoryCard(category,currency,startInclusive)" in detail
+assert "categoryMonthlyHistoryCard(category,currency,CategoryMonthStore.realMonthStart(endExclusive))" in detail
 assert '"تحليل آخر 6 أشهر"' in detail
 assert "months.setVisibility(View.GONE)" in detail
 assert "if(expanded && months.getChildCount()==0)" in detail

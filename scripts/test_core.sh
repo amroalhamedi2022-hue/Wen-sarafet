@@ -93,7 +93,7 @@ trap 'git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"' EXIT
 python3 "$HISTORICAL_TREE/tests/wen_226_three_fix_contract.py"
 git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"
 trap - EXIT
-python3 "$PROJECT_DIR/tests/wen_228_scope_contract.py"
+python3 "$PROJECT_DIR/tests/wen_monthly_fluid_scope_contract.py"
 
 python3 "$PROJECT_DIR/tests/split_debt_schema_v11.py"
 
@@ -223,3 +223,12 @@ python3 "$PROJECT_DIR/tests/category_checkpoint_contract.py"
 
 # UI-only polish regression: analytics/debt navigation, spacing and collapsed months.
 python3 "$PROJECT_DIR/tests/ui_polish_185_contract.py"
+
+# Current owner-approved month and contact rules plus exact-SQL retention/income coverage.
+compile "$PROJECT_DIR/app/src/main/java/app/wensarafet/tracker/CategoryMonthRules.java" \
+ "$PROJECT_DIR/app/src/main/java/app/wensarafet/tracker/PalestinianMobileNumber.java" \
+ "$PROJECT_DIR/app/src/main/java/app/wensarafet/tracker/WidgetPhoneSuggestions.java" \
+ "$PROJECT_DIR/tests/CategoryMonthRulesTest.java" "$PROJECT_DIR/tests/WidgetPhoneSuggestionsTest.java"
+java -cp "$OUT_DIR" app.wensarafet.tracker.CategoryMonthRulesTest
+java -cp "$OUT_DIR" app.wensarafet.tracker.WidgetPhoneSuggestionsTest
+python3 "$PROJECT_DIR/tests/month_income_retention_contract.py"
