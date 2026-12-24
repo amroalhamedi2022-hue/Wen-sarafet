@@ -126,6 +126,7 @@ public final class MainActivity extends Activity {
         if(buildingSwipePreview){
             swipePreviewPage=next;next.setTag(Boolean.TRUE);return;
         }
+        syncSystemBack();
         WenTouchRipple.bindWindow(next);
         next.setTag(Boolean.TRUE); // Ui.animateScreen avoids a duplicate full-screen animation.
         FrameLayout.LayoutParams match = new FrameLayout.LayoutParams(
@@ -311,7 +312,7 @@ public final class MainActivity extends Activity {
         if (!hasStarted) { hasStarted = true; return; }
         if (AppLockManager.enabled(this) && backgroundAt > 0 && System.currentTimeMillis() - backgroundAt > 30_000L) {
             authenticated = false; showLockScreen();
-        }
+        } else if(activeScreen!=null)activeScreen.post(()->maybePromptCategoryMonth(false));
     }
 
     @Override protected void onStop() {
@@ -433,6 +434,50 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "فشلت الاستعادة: تأكد من الملف وكلمة السر", Toast.LENGTH_LONG).show();
             } finally { Arrays.fill(secret, '\0'); }
         })); showRippleDialog(dialog);
+    }
+
+    private android.window.OnBackInvokedCallback systemBackCallback;
+    private boolean systemBackRegistered;
+    private void syncSystemBack(){
+        if(android.os.Build.VERSION.SDK_INT<33)return;
+        boolean intercept=addScreenVisible||subScreenVisible||currentTab!=TAB_HOME||lockScreenVisible||activationScreenVisible||(AppLockManager.enabled(this)&&!authenticated);
+        if(intercept==systemBackRegistered)return;
+        if(intercept){
+            if(systemBackCallback==null)systemBackCallback=android.os.Build.VERSION.SDK_INT>=34?new PredictiveBack():this::onBackPressed;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,systemBackCallback);
+        }else if(systemBackCallback!=null)getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(systemBackCallback);
+        systemBackRegistered=intercept;
+    }
+    @android.annotation.TargetApi(34)
+    private final class PredictiveBack implements android.window.OnBackAnimationCallback {
+        private View target;
+        @Override public void onBackStarted(android.window.BackEvent event){
+            if(!lockScreenVisible&&!activationScreenVisible&&android.animation.ValueAnimator.areAnimatorsEnabled()){target=activeScreen;if(target!=null)target.animate().cancel();}
+        }
+        @Override public void onBackProgressed(android.window.BackEvent event){
+            if(target!=null){float p=event.getProgress();target.setScaleX(1f-.055f*p);target.setScaleY(1f-.055f*p);target.setTranslationX((event.getSwipeEdge()==android.window.BackEvent.EDGE_LEFT?1:-1)*Ui.dp(MainActivity.this,25)*p);}
+        }
+        private void clear(){if(target!=null){target.animate().cancel();target.setScaleX(1f);target.setScaleY(1f);target.setTranslationX(0f);target=null;}}
+        @Override public void onBackCancelled(){if(target!=null){target.animate().scaleX(1f).scaleY(1f).translationX(0f).setDuration(140).start();target=null;}}
+        @Override public void onBackInvoked(){clear();MainActivity.this.onBackPressed();}
+    }
+
+    private boolean monthPromptShowing;
+    private void maybePromptCategoryMonth(boolean manual){
+        if(buildingSwipePreview||db==null||!startupResolved||lockScreenVisible||activationScreenVisible||isFinishing()||isDestroyed()||monthPromptShowing)return;
+        if(AppLockManager.enabled(this)&&!authenticated)return;
+        long now=System.currentTimeMillis();
+        if(!(manual?CategoryMonthStore.pending(this,now):CategoryMonthStore.shouldPrompt(this,now)))return;
+        monthPromptShowing=true;
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("بدأ شهر جديد")
+                .setMessage("هل تريد إعادة ضبط عرض التصنيفات الشهرية؟ تبقى جميع العمليات والأرصدة والتقارير محفوظة، وتُحتسب عمليات الشهر الجديد منذ بدايته.")
+                .setNegativeButton("ليس الآن",(d,w)->CategoryMonthStore.defer(this,System.currentTimeMillis()))
+                .setPositiveButton("إعادة الضبط الآن",(d,w)->{
+                    if(!CategoryMonthStore.approve(this,System.currentTimeMillis())){Toast.makeText(this,"تعذر حفظ الموافقة، حاول مجددًا",Toast.LENGTH_LONG).show();return;}
+                    if(currentTab==TAB_ANALYTICS&&!subScreenVisible)showAnalyticsScreen();
+                }).create();
+        dialog.setOnCancelListener(d->CategoryMonthStore.defer(this,System.currentTimeMillis()));
+        dialog.setOnDismissListener(d->monthPromptShowing=false);showRippleDialog(dialog);
     }
 
     @Override public void onBackPressed() {
@@ -570,6 +615,7 @@ public final class MainActivity extends Activity {
             }
         });
         setContentView(root);
+        if(!buildingSwipePreview)root.post(()->maybePromptCategoryMonth(false));
         Ui.pressAnimation(fab);
         if(!buildingSwipePreview){
             Ui.animateScreen(root);
@@ -884,6 +930,7 @@ public final class MainActivity extends Activity {
         Button favoritePlaces=actionButton("🏪 أكثر المحلات والجهات صرفًا",false);
         favoritePlaces.setOnClickListener(v->showMerchantInsightsScreen(dashboardCurrency));
         content.addView(favoritePlaces,fieldParams());
+        Button hidden=actionButton("العمليات المخفية",false);hidden.setOnClickListener(v->showRetainedTransactions(0));content.addView(hidden,fieldParams());
 
         EditText search=input("🔎 ابحث بالملاحظة أو الحساب أو التصنيف أو المبلغ");
         search.setSingleLine(true);
@@ -1272,7 +1319,7 @@ public final class MainActivity extends Activity {
         else if (tx.needsReview) titleValue = "بانتظار التصنيف";
         else if (FinanceRules.TRANSFER.equals(tx.type)) titleValue = "تحويل إلى " + (tx.destinationName == null ? "حساب آخر" : tx.destinationName);
         else if (tx.categoryName != null) titleValue = tx.categoryName;
-        else if (tx.hasSplits) titleValue = "مصروف مقسّم";
+        else if (tx.hasSplits) titleValue = FinanceRules.INCOME.equals(tx.type)?"دخل مقسّم":"مصروف مقسّم";
         else titleValue = "غير مصنفة";
 
         LinearLayout info = Ui.column(this);
@@ -1281,7 +1328,7 @@ public final class MainActivity extends Activity {
         transactionTitle.setSingleLine(true);
         transactionTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
         info.addView(transactionTitle);
-        String secondary = tx.accountName + (tx.affectsBalance ? "" : " • للتسجيل فقط") +
+        String secondary = tx.accountName + (tx.reportAmountMinor!=null && tx.reportAmountMinor!=tx.amountMinor?" • جزء من العملية":"") + (tx.affectsBalance ? "" : " • للتسجيل فقط") +
                 (tx.note == null || tx.note.isEmpty() ? "" : " • " + tx.note);
         TextView transactionSubtitle=Ui.text(this, secondary, 11, Ui.MUTED, false);
         transactionSubtitle.setSingleLine(true);
@@ -1292,13 +1339,13 @@ public final class MainActivity extends Activity {
         boolean compactTransactionCard=getResources().getConfiguration().screenWidthDp < 390;
 
         String prefix = FinanceRules.SPECIAL_DEBT.equals(tx.specialKind) ? "• " : FinanceRules.EXPENSE.equals(tx.type) ? "−" : FinanceRules.INCOME.equals(tx.type) ? "+" : "↔ ";
-        TextView amount = Ui.text(this, prefix + Money.format(tx.amountMinor, tx.currency), 14, amountColor, true);
+        TextView amount = Ui.text(this, prefix + Money.format(tx.reportAmountMinor==null?tx.amountMinor:tx.reportAmountMinor, tx.currency), 14, amountColor, true);
         amount.setGravity((compactTransactionCard?Gravity.START:Gravity.END) | Gravity.CENTER_VERTICAL);
         if(compactTransactionCard) info.addView(amount);
         card.addView(info, new LinearLayout.LayoutParams(0, Ui.dp(this, compactTransactionCard?80:58), 1));
         if(!compactTransactionCard) card.addView(amount, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 58)));
         if (!Ui.iconsOnRight(this)) card.addView(icon, new LinearLayout.LayoutParams(transactionIconSize, transactionIconSize));
-        card.setOnClickListener(v -> showTransactionDetails(tx));
+        card.setOnClickListener(v -> showTransactionDetails(tx,v));
         Ui.pressAnimation(card);
 
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(Ui.dp(this, compactTransactionCard?106:82), transactionIconSize + Ui.dp(this, 24)));
@@ -1307,7 +1354,9 @@ public final class MainActivity extends Activity {
         return card;
     }
 
-    private void showTransactionDetails(Models.Transaction tx) {
+    private void showTransactionDetails(Models.Transaction tx) {showTransactionDetails(tx,null);}
+
+    private void showTransactionDetails(Models.Transaction tx,View anchor) {
         LinearLayout content = Ui.column(this);
         content.setPadding(Ui.dp(this, 22), Ui.dp(this, 8), Ui.dp(this, 22), Ui.dp(this, 8));
         int color = FinanceRules.EXPENSE.equals(tx.type) ? Ui.EXPENSE : FinanceRules.INCOME.equals(tx.type) ? Ui.INCOME : Ui.VIOLET;
@@ -1353,6 +1402,8 @@ public final class MainActivity extends Activity {
         String date = new SimpleDateFormat("dd/MM/yyyy  hh:mm a", new Locale("ar")).format(new Date(tx.createdAt));
         content.addView(detailLine("التاريخ", date));
 
+        boolean hidden=db.isTransactionRetained(tx.id);
+        if(hidden)content.addView(Ui.text(this,"مخفية من السجل • أثرها المالي محفوظ",13,Ui.MUTED,true));
         LinearLayout actions = Ui.row(this);
         Button edit = actionButton(tx.specialKind != null ? "تعديل حركة الدين" : tx.hasSplits ? "تعديل التقسيم" : "تعديل / تقسيم", false);
         Button delete = actionButton("حذف", false); delete.setTextColor(Ui.EXPENSE);
@@ -1365,12 +1416,28 @@ public final class MainActivity extends Activity {
         scroll.addView(content, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        if(anchor!=null&&anchor.isAttachedToWindow()){
+            WenContextualDialog morph=new WenContextualDialog(this,anchor,scroll);
+            if(hidden){
+                edit.setText("إظهار في السجل");delete.setVisibility(View.GONE);
+                edit.setOnClickListener(v->morph.close(()->{try{db.setTransactionRetained(tx.id,false);showRetainedTransactions(0);}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}}));
+            }else{
+                edit.setOnClickListener(v->morph.close(()->showTransactionEditMenu(tx)));
+                delete.setOnClickListener(v->morph.close(()->confirmDeleteTransaction(tx)));
+            }
+            morph.show();return;
+        }
         AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("تفاصيل العملية")
                 .setView(scroll)
                 .setPositiveButton("إغلاق", null).create();
-        edit.setOnClickListener(v -> { dialog.dismiss(); showTransactionEditMenu(tx); });
-        delete.setOnClickListener(v -> { dialog.dismiss(); confirmDeleteTransaction(tx); });
+        if(hidden){
+            edit.setText("إظهار في السجل");delete.setVisibility(View.GONE);
+            edit.setOnClickListener(v->{try{db.setTransactionRetained(tx.id,false);dialog.dismiss();showRetainedTransactions(0);}catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}});
+        } else {
+            edit.setOnClickListener(v -> { dialog.dismiss(); showTransactionEditMenu(tx); });
+            delete.setOnClickListener(v -> { dialog.dismiss(); confirmDeleteTransaction(tx); });
+        }
         showRippleDialog(dialog);
     }
 
@@ -1391,7 +1458,7 @@ public final class MainActivity extends Activity {
         // Owner-requested: no amount/note editor in the generic edit menu.
         // Keep all financial mutation methods untouched in the Safe Zone.
         String[] options = {"مصروف — اختيار تصنيف", "دخل — اختيار تصنيف",
-                "تقسيم المصروف", "تحويل بين حساباتي", "دَين", "سداد دين"};
+                FinanceRules.INCOME.equals(tx.type)?"تقسيم الدخل":"تقسيم المصروف", "تحويل بين حساباتي", "دَين", "سداد دين"};
         new AlertDialog.Builder(this).setTitle("تعديل العملية").setItems(options, (d, which) -> {
             if (which == 0) showCategoryPicker(tx, FinanceRules.EXPENSE);
             else if (which == 1) showCategoryPicker(tx, FinanceRules.INCOME);
@@ -1553,11 +1620,12 @@ public final class MainActivity extends Activity {
     }
 
     private void showSplitTransactionDialog(Models.Transaction tx) {
-        if (!FinanceRules.EXPENSE.equals(tx.type)) {
-            Toast.makeText(this, "تقسيم المصروف متاح للعمليات الصادرة فقط", Toast.LENGTH_LONG).show();
+        boolean incoming=FinanceRules.INCOME.equals(tx.type);
+        if ((!FinanceRules.EXPENSE.equals(tx.type) && !incoming)||(incoming && tx.specialKind!=null)) {
+            Toast.makeText(this, "التقسيم متاح للمصروف والدخل العادي", Toast.LENGTH_LONG).show();
             return;
         }
-        List<Models.Category> categories = db.getCategories(FinanceRules.EXPENSE);
+        List<Models.Category> categories = db.getCategories(tx.type);
         List<Models.DebtPerson> people = db.getDebtPeople();
         List<Models.SplitDetail> existing = db.getSplitDetails(tx.id);
         for (Models.SplitDetail split : existing) if (split.debtPersonId != null) {
@@ -1573,7 +1641,7 @@ public final class MainActivity extends Activity {
         form.addView(Ui.text(this, "المبلغ الكامل: " + Money.format(tx.amountMinor, tx.currency) + " — يجب أن يساوي مجموع الأجزاء.", 12, Ui.MUTED, false));
         LinearLayout rowsBox = Ui.column(this); form.addView(rowsBox);
         if (existing.isEmpty()) {
-            addDebtSplitRow(rowsBox, rows, categories, people); addDebtSplitRow(rowsBox, rows, categories, people);
+            addTypedSplitRow(incoming,rowsBox, rows, categories, people); addTypedSplitRow(incoming,rowsBox, rows, categories, people);
             if(tx.specialKind!=null && tx.debtPersonId!=null) {
                 SplitRowRef first=rows.get(0);
                 first.mode.setSelection(FinanceRules.SPECIAL_DEBT.equals(tx.specialKind)?1:2);
@@ -1581,7 +1649,7 @@ public final class MainActivity extends Activity {
                 first.amount.setText(SplitRemainderUi.formatMinor(tx.amountMinor));
             }
         } else for (Models.SplitDetail split : existing) {
-            addDebtSplitRow(rowsBox, rows, categories, people);
+            addTypedSplitRow(incoming,rowsBox, rows, categories, people);
             SplitRowRef row = rows.get(rows.size() - 1);
             for (int i = 0; i < categories.size(); i++) if (categories.get(i).id == split.categoryId) { row.category.setSelection(i); break; }
             if (row.mode != null) row.mode.setSelection(
@@ -1593,7 +1661,7 @@ public final class MainActivity extends Activity {
         }
         // Auto-calculate ONLY the last split entry; original save logic is unchanged.
         SplitRemainderUi.bind(rowsBox, () -> tx.amountMinor, null);
-        Button add = actionButton("＋ إضافة جزء", false); add.setOnClickListener(v -> addDebtSplitRow(rowsBox, rows, categories, people)); form.addView(add, fieldParams());
+        Button add = actionButton("＋ إضافة جزء", false); add.setOnClickListener(v -> addTypedSplitRow(incoming,rowsBox, rows, categories, people)); form.addView(add, fieldParams());
         ScrollView scroll = new ScrollView(this); scroll.addView(form);
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("تقسيم العملية")
                 .setView(scroll).setNegativeButton("إلغاء", null).setPositiveButton("حفظ التقسيم", null).create();
@@ -1621,7 +1689,7 @@ public final class MainActivity extends Activity {
                 if (!FinanceRules.splitsMatch(tx.amountMinor, amounts)) throw new IllegalArgumentException("مجموع الأجزاء لا يساوي مبلغ العملية");
                 confirmOwnerChange(splitChangeWarning(tx,existing,parts,people),()->{
                     try {
-                        db.reclassifyTransaction(tx.id,FinanceRules.EXPENSE,tx.accountId,null,null,parts);
+                        db.reclassifyTransaction(tx.id,tx.type,tx.accountId,null,null,parts);
                         dialog.dismiss();Toast.makeText(this,"تم حفظ التقسيم وتحديث العملية",Toast.LENGTH_SHORT).show();showMain(transactionsTab);
                     }catch(Exception error){Toast.makeText(this,error.getMessage(),Toast.LENGTH_LONG).show();}
                 });
@@ -1631,14 +1699,31 @@ public final class MainActivity extends Activity {
     }
 
     private void confirmDeleteTransaction(Models.Transaction tx) {
-        String message = tx.affectsBalance
-                ? "سيتم حذف العملية وإرجاع أثرها على الرصيد تلقائيًا."
-                : "سيتم حذف العملية. لم تكن تؤثر على الرصيد.";
-        new AlertDialog.Builder(this).setTitle("حذف العملية؟").setMessage(message)
-                .setNegativeButton("إلغاء", null).setPositiveButton("حذف", (d, w) -> {
-                    try { db.deleteTransaction(tx.id); Toast.makeText(this, "حُذفت العملية وتم تحديث الرصيد", Toast.LENGTH_SHORT).show(); showMain(transactionsTab); }
-                    catch (Exception error) { Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show(); }
-                }).show();
+        CheckBox retain=new CheckBox(this);retain.setText("حذف من السجل مع الاحتفاظ بالأثر المالي");retain.setTextColor(Ui.TEXT);
+        LinearLayout form=Ui.column(this);form.setPadding(Ui.dp(this,20),0,Ui.dp(this,20),0);
+        form.addView(Ui.text(this,"الحذف العادي يعكس أثر العملية. عند تحديد الخيار أدناه تبقى الأرصدة والتقارير والديون كما هي، ويمكن استعادة العملية من العمليات المخفية.",14,Ui.MUTED,false));
+        form.addView(retain);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("حذف العملية؟").setView(form)
+                .setNegativeButton("إلغاء",null).setPositiveButton("تأكيد",(d,w)->{
+                    try{
+                        if(retain.isChecked())db.setTransactionRetained(tx.id,true);else db.deleteTransaction(tx.id);
+                        Toast.makeText(this,retain.isChecked()?"أُخفيت العملية مع حفظ أثرها":"حُذفت العملية وتم تحديث الرصيد",Toast.LENGTH_SHORT).show();showMain(transactionsTab);
+                    }catch(Exception e){Toast.makeText(this,e.getMessage(),Toast.LENGTH_LONG).show();}
+                }).create();showRippleDialog(dialog);
+    }
+
+    private void showRetainedTransactions(int offset) {
+        addScreenVisible=false;subScreenVisible=true;
+        LinearLayout page=Ui.column(this);page.setBackgroundColor(Ui.BACKGROUND);
+        page.addView(pageHeader("العمليات المخفية",()->showMain(true)),new LinearLayout.LayoutParams(-1,Ui.dp(this,78)));
+        ScrollView scroll=new ScrollView(this);LinearLayout content=Ui.column(this);
+        content.addView(messageCard("الأثر المالي محفوظ","اضغط على العملية لإعادتها إلى السجل"));
+        List<Models.Transaction> items=db.getRetainedTransactions(50,offset);
+        for(Models.Transaction item:items)content.addView(transactionCard(item));
+        if(items.isEmpty())content.addView(messageCard("لا توجد عمليات","لا توجد عمليات مخفية هنا"));
+        if(offset>0){Button prev=actionButton("السابق",false);prev.setOnClickListener(v->showRetainedTransactions(Math.max(0,offset-50)));content.addView(prev);}
+        if(items.size()==50){Button next=actionButton("التالي",false);next.setOnClickListener(v->showRetainedTransactions(offset+50));content.addView(next);}
+        scroll.addView(content);page.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));setContentView(page);Ui.animateScreen(page);
     }
 
     /** Read-only diagnosis first: legacy account currency or archived state must not be guessed. */
@@ -2863,13 +2948,18 @@ public final class MainActivity extends Activity {
         chartCard.addView(new ExpenseChartView(this, values, labels, chartLineMode), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 190)));
         LinearLayout.LayoutParams chartP = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 245)); chartP.setMargins(0, Ui.dp(this, 10), 0, Ui.dp(this, 10)); content.addView(chartCard, chartP);
 
-        content.addView(Ui.text(this, "تصنيفات هذا الشهر", 17, Ui.TEXT, true));
-        List<Models.CategoryTotal> totals = db.getCategoryExpenseTotals(dashboardCurrency, monthStart.getTimeInMillis(), now);
+        long categoryStart=buildingSwipePreview?monthStart.getTimeInMillis():CategoryMonthStore.displayStart(this,now);
+        boolean waiting=categoryStart<monthStart.getTimeInMillis();
+        content.addView(Ui.text(this,waiting?"التصنيفات — بانتظار إعادة الضبط":"تصنيفات هذا الشهر",17,Ui.TEXT,true));
+        if(waiting){Button reset=actionButton("إعادة ضبط عرض التصنيفات",false);reset.setOnClickListener(v->maybePromptCategoryMonth(true));content.addView(reset,fieldParams());}
+        List<Models.CategoryTotal> totals=db.getCategoryExpenseTotals(dashboardCurrency,categoryStart,now);
+        Map<Long,Long> actualMonth=new java.util.HashMap<>();
+        for(Models.CategoryTotal m:waiting?db.getCategoryExpenseTotals(dashboardCurrency,monthStart.getTimeInMillis(),now):totals)actualMonth.put(m.categoryId,m.amountMinor);
         long max = totals.isEmpty() ? 1 : Math.max(1,totals.get(0).amountMinor);
         Map<Long,Boolean> shownCategories=new LinkedHashMap<>();
         for(Models.CategoryTotal item:totals) {
             shownCategories.put(item.categoryId,true);
-            content.addView(categoryAnalysisRow(item,max,monthStart.getTimeInMillis(),now));
+            content.addView(categoryAnalysisRow(item,max,categoryStart,now,actualMonth.getOrDefault(item.categoryId,0L)));
         }
         // Include categories with zero expenses so users can set a cap BEFORE buying.
         for(Models.Category available:db.getCategories(FinanceRules.EXPENSE)) {
@@ -2877,14 +2967,14 @@ public final class MainActivity extends Activity {
             Models.CategoryTotal empty=new Models.CategoryTotal();
             empty.categoryId=available.id;empty.name=available.name;
             empty.emoji=available.emoji;empty.amountMinor=0;
-            content.addView(categoryAnalysisRow(empty,max,monthStart.getTimeInMillis(),now));
+            content.addView(categoryAnalysisRow(empty,max,categoryStart,now,0L));
         }
         scroll.addView(content);
         mountPrimaryScroll(primaryRoot, scroll, analyticsTopBar);
         View analyticsNav = bottomNavigation(TAB_ANALYTICS);
         primaryRoot.addView(analyticsNav, primaryDockParams());
         bindPrimaryNavigationScroll(scroll,analyticsTopBar,analyticsNav);
-        setContentView(primaryRoot); if(!buildingSwipePreview)Ui.animateScreen(primaryRoot);
+        setContentView(primaryRoot); if(!buildingSwipePreview){Ui.animateScreen(primaryRoot);primaryRoot.post(()->maybePromptCategoryMonth(false));}
     }
 
     private View monthlyBudgetCard(String currency, long spentMinor) {
@@ -3062,7 +3152,7 @@ public final class MainActivity extends Activity {
         setContentView(page); Ui.animateScreen(page); content.post(() -> Ui.animateChildren(content));
     }
 
-    private View categoryAnalysisRow(Models.CategoryTotal item, long max, long startInclusive, long endExclusive) {
+    private View categoryAnalysisRow(Models.CategoryTotal item, long max, long startInclusive, long endExclusive,long actualMonthAmount) {
         LinearLayout card = Ui.column(this); card.setPadding(Ui.dp(this, 12), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9)); card.setBackground(Ui.glassListBackground(this, 16));
         LinearLayout text = Ui.row(this); text.addView(Ui.text(this, item.emoji + " " + item.name, 14, Ui.TEXT, true), new LinearLayout.LayoutParams(0, Ui.dp(this, 32), 1));
         List<Long> markers=CategoryCheckpointStore.get(this,item.categoryId,dashboardCurrency);
@@ -3074,16 +3164,16 @@ public final class MainActivity extends Activity {
         TextView amount = Ui.text(this, Money.format(displayedAmount, dashboardCurrency), 13, Ui.VIOLET, true);
         amount.setGravity(Gravity.END | Gravity.CENTER_VERTICAL); text.addView(amount); card.addView(text);
         if(!markers.isEmpty())card.addView(Ui.text(this,
-                "منذ نقطة البداية داخل هذا الشهر • إجمالي الشهر: "+
-                        Money.format(item.amountMinor,dashboardCurrency),
+                "منذ نقطة البداية • إجمالي الشهر: "+
+                        Money.format(actualMonthAmount,dashboardCurrency),
                 11,Ui.MUTED,false));
         FrameLayout track = new FrameLayout(this); track.setBackground(Ui.rounded(Ui.BRAND_SOFT, 5, this)); View fill = new View(this); fill.setBackground(Ui.gradient(Ui.VIOLET, Ui.SKY, 5, this));
         int width = Math.max(Ui.dp(this, 16), (int) (Ui.dp(this, 300) * (displayedAmount / (float) max))); track.addView(fill, new FrameLayout.LayoutParams(width, Ui.dp(this, 8))); card.addView(track, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8)));
         long categoryLimit=CategoryMonthlyBudgetStore.get(this,item.categoryId,dashboardCurrency);
         if(categoryLimit>0) {
-            String state=item.amountMinor>categoryLimit?" • تجاوزت الحد":" • ضمن الحد";
+            String state=actualMonthAmount>categoryLimit?" • تجاوزت الحد":" • ضمن الحد";
             card.addView(Ui.text(this,"الحد الشهري: "+Money.format(categoryLimit,dashboardCurrency)+state,
-                    11,item.amountMinor>categoryLimit?Ui.EXPENSE:Ui.MUTED,false));
+                    11,actualMonthAmount>categoryLimit?Ui.EXPENSE:Ui.MUTED,false));
         }
         card.setOnClickListener(v -> showCategoryExpenseScreen(item, dashboardCurrency, startInclusive, endExclusive));
         Ui.pressAnimation(card);
@@ -3106,13 +3196,13 @@ public final class MainActivity extends Activity {
         List<Long> activeCheckpoints=CategoryCheckpointStore.get(this,category.categoryId,currency);
         long visibleTotal=activeCheckpoints.isEmpty()?category.amountMinor:
                 categoryCheckpointExpenseTotal(category.categoryId,currency,
-                        activeCheckpoints.get(activeCheckpoints.size()-1),System.currentTimeMillis()+1L);
+                        Math.max(startInclusive,activeCheckpoints.get(activeCheckpoints.size()-1)),endExclusive);
 
         LinearLayout summary=Ui.column(this);
         summary.setPadding(Ui.dp(this,20),Ui.dp(this,18),Ui.dp(this,20),Ui.dp(this,18));
         summary.setBackground(Ui.rounded(Ui.SURFACE,20,this));
         summary.addView(Ui.text(this,activeCheckpoints.isEmpty()?
-                "مصروف هذا الشهر":"مصروف منذ آخر نقطة بداية",
+                (startInclusive<CategoryMonthStore.realMonthStart(endExclusive)?"مصروف الفترة الحالية":"مصروف هذا الشهر"):"مصروف منذ آخر نقطة بداية",
                 14,Ui.MUTED,true));
         TextView amount=Ui.text(this,Money.format(visibleTotal,currency),27,Ui.TEXT,true);
         amount.setTextDirection(View.TEXT_DIRECTION_LTR);
@@ -3122,7 +3212,7 @@ public final class MainActivity extends Activity {
         summary.addView(amount,amountParams);
         if(!activeCheckpoints.isEmpty()) {
             TextView fullMonth=Ui.text(this,
-                    "إجمالي هذا الشهر للميزانية: "+Money.format(category.amountMinor,currency),
+                    "إجمالي هذا الشهر للميزانية: "+Money.format(categoryCheckpointExpenseTotal(category.categoryId,currency,CategoryMonthStore.realMonthStart(endExclusive),endExclusive),currency),
                     13,Ui.MUTED,false);
             LinearLayout.LayoutParams labelParams=new LinearLayout.LayoutParams(-1,-2);
             labelParams.topMargin=Ui.dp(this,8);
@@ -3135,11 +3225,11 @@ public final class MainActivity extends Activity {
 
         content.addView(categoryCheckpointCard(category,currency,startInclusive,endExclusive));
         content.addView(categoryMonthlyBudgetCard(category,currency,startInclusive,endExclusive));
-        content.addView(categoryMonthlyHistoryCard(category,currency,startInclusive));
+        content.addView(categoryMonthlyHistoryCard(category,currency,CategoryMonthStore.realMonthStart(endExclusive)));
 
         List<Models.Transaction> transactions=db.getExpenseTransactionsByCategory(currency,
                 category.categoryId,startInclusive,endExclusive);
-        content.addView(sectionTitle("عمليات هذا الشهر",transactions.size()+" عمليات"));
+        content.addView(sectionTitle(startInclusive<CategoryMonthStore.realMonthStart(endExclusive)?"عمليات الفترة الحالية":"عمليات هذا الشهر",transactions.size()+" عمليات"));
         if(transactions.isEmpty())
             content.addView(messageCard("لا توجد عمليات","لم نجد عمليات لهذا التصنيف هذا الشهر"));
         else for(Models.Transaction tx:transactions)content.addView(transactionCard(tx));
@@ -3399,7 +3489,7 @@ public final class MainActivity extends Activity {
     private View categoryMonthlyBudgetCard(Models.CategoryTotal category,String currency,
                                            long startInclusive,long endExclusive) {
         long cap=CategoryMonthlyBudgetStore.get(this,category.categoryId,currency);
-        long spent=category.amountMinor;
+        long spent=categoryCheckpointExpenseTotal(category.categoryId,currency,CategoryMonthStore.realMonthStart(endExclusive),endExclusive);
         LinearLayout card=Ui.column(this);
         card.setPadding(Ui.dp(this,18),Ui.dp(this,16),Ui.dp(this,18),Ui.dp(this,18));
         card.setBackground(Ui.rounded(Ui.SURFACE,18,this));
@@ -3773,9 +3863,9 @@ public final class MainActivity extends Activity {
             destinationBox.setVisibility(isTransfer ? View.VISIBLE : View.GONE);
             currency.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
             currencyLabel.setVisibility(isTransfer ? View.GONE : View.VISIBLE);
-            categoryBox.setVisibility(isTransfer || (isExpense && splitCheck.isChecked()) ? View.GONE : View.VISIBLE);
-            splitCheck.setVisibility(isExpense ? View.VISIBLE : View.GONE);
-            splitBox.setVisibility(isExpense && splitCheck.isChecked() ? View.VISIBLE : View.GONE);
+            categoryBox.setVisibility(isTransfer || splitCheck.isChecked() ? View.GONE : View.VISIBLE);
+            splitCheck.setVisibility(!isTransfer ? View.VISIBLE : View.GONE);
+            splitBox.setVisibility(!isTransfer && splitCheck.isChecked() ? View.VISIBLE : View.GONE);
         };
         addCategory.setOnClickListener(v -> showAddCategoryDialog(
                 FinanceRules.INCOME.equals(selectedType[0]) ? FinanceRules.INCOME : FinanceRules.EXPENSE,
@@ -3812,7 +3902,7 @@ public final class MainActivity extends Activity {
             if (checkedId == income.getId()) selectedType[0] = FinanceRules.INCOME;
             else if (checkedId == transfer.getId()) selectedType[0] = FinanceRules.TRANSFER;
             else selectedType[0] = FinanceRules.EXPENSE;
-            if (!FinanceRules.EXPENSE.equals(selectedType[0])) splitCheck.setChecked(false);
+            splitCheck.setChecked(false); splitRows.clear(); splitRowsBox.removeAllViews();
             refreshCategories.run();
             refreshAccounts.run();
             refreshVisibility.run();
@@ -3821,13 +3911,13 @@ public final class MainActivity extends Activity {
         currency.setOnItemSelectedListener(new SimpleItemSelected(refreshAccounts));
         splitCheck.setOnCheckedChangeListener((buttonView, isChecked) -> {
             if (isChecked && splitRows.isEmpty()) {
-                addDebtSplitRow(splitRowsBox, splitRows, filteredCategories, debtPeople);
-                addDebtSplitRow(splitRowsBox, splitRows, filteredCategories, debtPeople);
+                addTypedSplitRow(FinanceRules.INCOME.equals(selectedType[0]),splitRowsBox, splitRows, filteredCategories, debtPeople);
+                addTypedSplitRow(FinanceRules.INCOME.equals(selectedType[0]),splitRowsBox, splitRows, filteredCategories, debtPeople);
             }
             refreshVisibility.run();
 
         });
-        addPart.setOnClickListener(v -> addDebtSplitRow(splitRowsBox, splitRows, filteredCategories, debtPeople));
+        addPart.setOnClickListener(v -> addTypedSplitRow(FinanceRules.INCOME.equals(selectedType[0]),splitRowsBox, splitRows, filteredCategories, debtPeople));
 
         refreshAccounts.run();
         refreshCategories.run();
@@ -4322,6 +4412,10 @@ public final class MainActivity extends Activity {
                 name.setError(error.getMessage()==null?"تعذر إضافة التصنيف":error.getMessage());
             }
         })); showRippleDialog(dialog);
+    }
+
+    private void addTypedSplitRow(boolean incoming,LinearLayout container,List<SplitRowRef> rows,List<Models.Category> categories,List<Models.DebtPerson> people){
+        if(incoming)addSplitRow(container,rows,categories);else addDebtSplitRow(container,rows,categories,people);
     }
 
     private void addDebtSplitRow(LinearLayout container, List<SplitRowRef> rows,

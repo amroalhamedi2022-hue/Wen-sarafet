@@ -57,9 +57,13 @@ public final class NavigationLiquidMaterial {
                 private float press;
                 private float anchor = Float.NaN;
                 private float pull;
+                private float blur=.045f;
+                private final Runnable settleBlur=()->setBlur(.045f);
+                private void setBlur(float next){if(blur!=next){blur=next;glass.setBlurAmount(next);}}
 
                 private void render() {
                     float strain = ValueAnimator.areAnimatorsEnabled() ? pull * press : 0f;
+                    if(ValueAnimator.areAnimatorsEnabled())setBlur(press>.01f?.075f:.045f);
                     glass.setBevelWidth((8f + 2f * press + 2f * strain) * density);
                     glass.setRefractionHeight((11f + 7f * press + 4f * strain) * density);
                     glass.setDisplacementScale(16f + 10f * press + 8f * strain);
@@ -68,6 +72,7 @@ public final class NavigationLiquidMaterial {
                 }
 
                 @Override public void positionChanged() {
+                    if(ValueAnimator.areAnimatorsEnabled()){setBlur(.075f);glass.removeCallbacks(settleBlur);glass.postDelayed(settleBlur,115);}
                     glass.invalidate();
                 }
 
@@ -83,6 +88,7 @@ public final class NavigationLiquidMaterial {
                 }
 
                 @Override public void reset() {
+                    glass.removeCallbacks(settleBlur);setBlur(.045f);
                     anchor = Float.NaN;
                     pull = 0f;
                     morph(0f);

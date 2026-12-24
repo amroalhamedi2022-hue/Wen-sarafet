@@ -45,6 +45,7 @@ CREATE TABLE transactions(
  account_id INTEGER,destination_account_id INTEGER,category_id INTEGER,
  note TEXT,raw_text TEXT,needs_review INTEGER,created_at INTEGER,affects_balance INTEGER);
 CREATE TABLE transaction_splits(transaction_id INTEGER);
+CREATE TABLE retained_transactions(id INTEGER PRIMARY KEY,hidden_at INTEGER);
 INSERT INTO accounts VALUES(1,'نقدي'),(2,'بنك فلسطين');
 INSERT INTO categories VALUES(1,'طعام','🍽️'),(2,'راتب','💼');
 INSERT INTO transactions VALUES
@@ -70,4 +71,11 @@ for name, ids in expected.items():
     assert len(args)==sql.count("?"),name
     found=[row[0] for row in db.execute(sql,args)]
     assert found==ids,(name,found,ids)
+db.execute("INSERT INTO retained_transactions VALUES(6,123)")
+for name,ids in expected.items():
+    sql,args=samples[name]
+    found=[row[0] for row in db.execute(sql,args)]
+    if name=="amount":assert found==[2]
+    if name=="all":assert found==[5,4,3,2]
+assert db.execute("SELECT amount_minor FROM transactions WHERE id=6").fetchone()==(5000,)
 print("TransactionSearchSQLite PASS: actual Java query paging, amount, Arabic, filters, wildcard and injection tests")

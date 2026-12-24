@@ -14,13 +14,39 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
+import android.widget.AutoCompleteTextView;
+import android.widget.ArrayAdapter;
+import android.content.pm.PackageManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.Editable;
+import android.text.TextWatcher;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
 public final class QuickActionActivity extends Activity {
     private static final int CONTACT_PICK_REQUEST=421;
-    private EditText pendingContactPhone;
+    private static final int CONTACT_SUGGEST_PERMISSION=422;
+    private final Handler suggestionsHandler=new Handler(Looper.getMainLooper());
+    private ExecutorService suggestionsWorker;
+    // Worker-thread-only in-memory index (never written to disk).
+    private List<WidgetPhoneSuggestions.Choice> numberIndex;
+    private int suggestionGeneration;
+    private Runnable pendingSuggestion;
+    private Button enableSuggestions;
+    private PhoneField pendingContactPhone;
+    private boolean selectingSuggestion;
+    private static final class PhoneField extends AutoCompleteTextView {
+        PhoneField(android.content.Context context){super(context);}
+        @Override protected void performFiltering(CharSequence text,int keyCode) { /* async, bounded local lookup */ }
+        @Override protected void replaceText(CharSequence text) { /* only the picked normalized number enters the input */ }
+    }
     private TextView selectedContactLabel;
     @Override protected void onCreate(Bundle savedInstanceState) {
         Ui.applyTheme(this);
@@ -46,7 +72,10 @@ public final class QuickActionActivity extends Activity {
         TextView phoneLabel = Ui.text(this, "رقم الجوال — 10 خانات", 13, Ui.TEXT, true); form.addView(phoneLabel);
         LinearLayout phoneRow = new LinearLayout(this); phoneRow.setOrientation(LinearLayout.HORIZONTAL); phoneRow.setGravity(Gravity.CENTER_VERTICAL); phoneRow.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         TextView prefix = Ui.text(this, "05", 18, Ui.BRAND, true); prefix.setGravity(Gravity.CENTER); prefix.setTextDirection(View.TEXT_DIRECTION_LTR);
-        EditText phone = field("ثمانية أرقام", InputType.TYPE_CLASS_PHONE); phone.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)}); phone.setTextDirection(View.TEXT_DIRECTION_LTR);
+        PhoneField phone=new PhoneField(this);
+        styleField(phone,"ثمانية أرقام",InputType.TYPE_CLASS_PHONE);
+        phone.setThreshold(1);
+        phone.setDropDownHeight(Ui.dp(this,Math.min(280,48*WidgetPhoneSuggestions.MAX_RESULTS))); phone.setFilters(new InputFilter[]{new InputFilter.LengthFilter(8)}); phone.setTextDirection(View.TEXT_DIRECTION_LTR);
         phoneRow.addView(prefix, new LinearLayout.LayoutParams(Ui.dp(this, 58), ViewGroup.LayoutParams.MATCH_PARENT)); phoneRow.addView(phone, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1));
         EditText amount = field("المبلغ", InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_FLAG_DECIMAL);
         LinearLayout contactPickerRow=Ui.row(this);
@@ -57,6 +86,13 @@ public final class QuickActionActivity extends Activity {
         chooseContact.setOnClickListener(v->openContactPicker());
         contactPickerRow.addView(chooseContact,
                 new LinearLayout.LayoutParams(0,Ui.dp(this,42),1));
+        enableSuggestions=new Button(this);
+        enableSuggestions.setText("اقتراح الأرقام");
+        enableSuggestions.setTextSize(12); enableSuggestions.setAllCaps(false);
+        enableSuggestions.setVisibility(hasContactPermission()?View.GONE:View.VISIBLE);
+        enableSuggestions.setOnClickListener(v->requestPermissions(
+                new String[]{android.Manifest.permission.READ_CONTACTS},CONTACT_SUGGEST_PERMISSION));
+        contactPickerRow.addView(enableSuggestions,new LinearLayout.LayoutParams(0,Ui.dp(this,42),1));
         selectedContactLabel=Ui.text(this,"",12,Ui.MUTED,false);
         selectedContactLabel.setVisibility(View.GONE);
         form.addView(phoneRow,params());
@@ -64,6 +100,25 @@ public final class QuickActionActivity extends Activity {
         form.addView(selectedContactLabel,params());
         form.addView(amount, params());
         pendingContactPhone=phone;
+        phone.setOnItemClickListener((parent,view,index,id)->{
+            Object item=parent.getItemAtPosition(index);
+            if(item instanceof WidgetPhoneSuggestions.Choice){
+                WidgetPhoneSuggestions.Choice choice=(WidgetPhoneSuggestions.Choice)item;
+                selectingSuggestion=true;
+                phone.setText(choice.number.substring(2),false);
+                phone.setSelection(phone.length()); phone.dismissDropDown();
+                selectingSuggestion=false;
+                selectedContactLabel.setText("✓ "+choice);
+                selectedContactLabel.setVisibility(View.VISIBLE);
+            }
+        });
+        phone.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){
+                if(!selectingSuggestion){selectedContactLabel.setVisibility(View.GONE);scheduleSuggestions();}
+            }
+            @Override public void afterTextChanged(Editable s){}
+        });
         String title = "jawwal_friend".equals(action) ? "دفع لصديق" : "jawwal_merchant".equals(action) ? "دفع لتاجر" : "تحويل PalPay";
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(form)
                 .setNegativeButton("إلغاء", (d, w) -> finish()).setPositiveButton("فتح الهاتف", null).create();
@@ -82,6 +137,7 @@ public final class QuickActionActivity extends Activity {
             dialog.dismiss(); dial(code);
         }));
         dialog.show();
+        if(dialog.getWindow()!=null)WenTouchRipple.bindWindow(dialog.getWindow().getDecorView());
         if(getIntent().getBooleanExtra("pick_contact",false))
             phone.post(this::openContactPicker);
     }
@@ -132,7 +188,11 @@ public final class QuickActionActivity extends Activity {
             String mobile=PalestinianMobileNumber.normalize(c.getString(numberIndex));
             if(mobile==null)throw new IllegalArgumentException(
                     "الرقم المختار ليس جوالًا فلسطينيًا صالحًا (059 أو 056)");
-            pendingContactPhone.setText(mobile.substring(2));
+            selectingSuggestion=true;
+            pendingContactPhone.setText(mobile.substring(2),false);
+            pendingContactPhone.setSelection(pendingContactPhone.length());
+            pendingContactPhone.dismissDropDown();
+            selectingSuggestion=false;
             if(selectedContactLabel!=null) {
                 int nameIndex=c.getColumnIndex(
                         ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
@@ -151,11 +211,77 @@ public final class QuickActionActivity extends Activity {
         }
     }
 
+    private boolean hasContactPermission(){
+        return checkSelfPermission(android.Manifest.permission.READ_CONTACTS)==PackageManager.PERMISSION_GRANTED;
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode!=CONTACT_SUGGEST_PERMISSION)return;
+        if(hasContactPermission()){
+            if(enableSuggestions!=null)enableSuggestions.setVisibility(View.GONE);
+            scheduleSuggestions();
+        }else Toast.makeText(this,"يمكنك كتابة الرقم أو اختياره يدويًا",Toast.LENGTH_SHORT).show();
+    }
+
+    private void scheduleSuggestions(){
+        final PhoneField phone=pendingContactPhone;
+        final int token=++suggestionGeneration;
+        if(pendingSuggestion!=null)suggestionsHandler.removeCallbacks(pendingSuggestion);
+        if(phone==null)return;
+        phone.dismissDropDown();
+        final String text=WidgetPhoneSuggestions.digits(phone.getText().toString());
+        if(!hasContactPermission()||text.isEmpty()||text.length()>=8)return;
+        pendingSuggestion=()->{
+            if(token!=suggestionGeneration||isFinishing()||isDestroyed())return;
+            if(suggestionsWorker==null)suggestionsWorker=Executors.newSingleThreadExecutor();
+            suggestionsWorker.execute(()->{
+                List<WidgetPhoneSuggestions.Choice> found;
+                try{
+                    if(!hasContactPermission())return;
+                    if(numberIndex==null){
+                        LinkedHashMap<String,WidgetPhoneSuggestions.Choice> unique=new LinkedHashMap<>();
+                        String[] projection={ContactsContract.CommonDataKinds.Phone.NUMBER,ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME};
+                        try(Cursor c=getContentResolver().query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                                projection,null,null,null)){
+                            if(c!=null)while(c.moveToNext()){
+                                if(Thread.currentThread().isInterrupted())return;
+                                WidgetPhoneSuggestions.add(unique,c.getString(0),c.getString(1));
+                            }
+                        }
+                        numberIndex=new ArrayList<>(unique.values());
+                    }
+                    found=WidgetPhoneSuggestions.match(numberIndex,text);
+                }catch(RuntimeException deniedOrUnavailable){return;}
+                suggestionsHandler.post(()->{
+                    if(token!=suggestionGeneration||isFinishing()||isDestroyed()
+                            ||!phone.hasFocus()||phone.getWindowToken()==null
+                            ||!text.equals(WidgetPhoneSuggestions.digits(phone.getText().toString())))return;
+                    if(found.isEmpty()){phone.dismissDropDown();return;}
+                    phone.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_dropdown_item_1line,found));
+                    phone.showDropDown();
+                });
+            });
+        };
+        suggestionsHandler.postDelayed(pendingSuggestion,90L);
+    }
+
+    @Override protected void onDestroy(){
+        ++suggestionGeneration;
+        suggestionsHandler.removeCallbacksAndMessages(null);
+        if(suggestionsWorker!=null)suggestionsWorker.shutdownNow();
+        super.onDestroy();
+    }
+
     private EditText field(String hint, int type) {
         EditText field = new EditText(this);
+        styleField(field,hint,type);
+        return field;
+    }
+
+    private void styleField(EditText field,String hint,int type) {
         field.setHint(hint); field.setInputType(type); field.setTextColor(Ui.TEXT); field.setHintTextColor(Ui.MUTED);
         field.setBackground(Ui.outlined(Ui.SURFACE, Ui.BRAND_SOFT, 14, this)); field.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0);
-        return field;
     }
 
     private LinearLayout.LayoutParams params() {

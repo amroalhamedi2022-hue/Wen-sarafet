@@ -48,7 +48,8 @@ final class UndoJournal {
         new Table("debts","id person_id direction currency created_at updated_at closed_at manual_closed note","direction currency note"),
         new Table("transaction_splits","id transaction_id category_id amount_minor special_kind debt_person_id debt_direction","special_kind debt_direction"),
         new Table("debt_movements","id debt_id transaction_id kind amount_minor created_at note","kind note"),
-        new Table("capture_inbox","id provider channel sender raw_text amount_minor currency inferred_type confidence counterparty balance_minor status fingerprint received_at transaction_id","provider channel sender raw_text currency inferred_type counterparty status fingerprint")
+        new Table("capture_inbox","id provider channel sender raw_text amount_minor currency inferred_type confidence counterparty balance_minor status fingerprint received_at transaction_id","provider channel sender raw_text currency inferred_type counterparty status fingerprint"),
+        new Table("retained_transactions","id hidden_at","")
     };
     private static Table table(String name){
         for(Table t:TABLES)if(t.name.equals(name))return t;
@@ -152,7 +153,7 @@ final class UndoJournal {
     }
     private static void collectParents(Map<String,Row> all,Set<Long> txs,Set<Long> debts){
         for(Row r:all.values()){
-            if(r.table.name.equals("transactions")&&r.changed())txs.add(r.id);
+            if((r.table.name.equals("transactions")||r.table.name.equals("retained_transactions"))&&r.changed())txs.add(r.id);
             if(r.table.name.equals("debts")&&r.changed())debts.add(r.id);
             if(!r.changed())continue;
             if(r.table.name.equals("debt_movements")||r.table.name.equals("transaction_splits")||r.table.name.equals("capture_inbox")){
@@ -170,6 +171,7 @@ final class UndoJournal {
         for(long id:txs){
             addGuard(db,group,all,table("transactions"),id);
             guardChildren(db,group,all,table("transaction_splits"),"transaction_id",id);
+            guardChildren(db,group,all,table("retained_transactions"),"id",id);
             guardChildren(db,group,all,table("debt_movements"),"transaction_id",id);
             guardChildren(db,group,all,table("capture_inbox"),"transaction_id",id);
         }
@@ -266,6 +268,8 @@ final class UndoJournal {
                 result.add("رسالة "+available.getAsString("provider")+": قبل "+captureStatus(before)+" • بعد "+captureStatus(after));
             }else if(r.table.name.equals("transaction_splits")){
                 result.add("جزء عملية #"+r.id+": "+displayValue(before,"amount_minor")+" ← "+displayValue(after,"amount_minor"));
+            }else if(r.table.name.equals("retained_transactions")){
+                result.add("العملية #"+r.id+(after==null?" — ظاهرة في السجل":" — مخفية من السجل مع بقاء الأثر المالي"));
             }
         }
         if(result.isEmpty())result.add("تغيير موثّق في البيانات المرتبطة");
@@ -355,6 +359,7 @@ final class UndoJournal {
         Set<Long> txs=new LinkedHashSet<>(),debts=new LinkedHashSet<>();collectParents(p.rows,txs,debts);
         for(long id:txs){
             checkChildren(db,p.rows,table("transaction_splits"),"transaction_id",id,redo);
+            checkChildren(db,p.rows,table("retained_transactions"),"id",id,redo);
             checkChildren(db,p.rows,table("debt_movements"),"transaction_id",id,redo);
             checkChildren(db,p.rows,table("capture_inbox"),"transaction_id",id,redo);
         }
@@ -399,6 +404,7 @@ final class UndoJournal {
             Set<Long> txs=new LinkedHashSet<>(),debts=new LinkedHashSet<>();collectParents(p.rows,txs,debts);
             for(long id:txs){
                 checkChildren(db,p.rows,table("transaction_splits"),"transaction_id",id,!redo);
+                checkChildren(db,p.rows,table("retained_transactions"),"id",id,!redo);
                 checkChildren(db,p.rows,table("debt_movements"),"transaction_id",id,!redo);
                 checkChildren(db,p.rows,table("capture_inbox"),"transaction_id",id,!redo);
             }

@@ -15,7 +15,7 @@ final class BackupSettingsCodec {
             "appearance", "daily_reminder", "monthly_budgets",
             "transfer_names", "notification_preferences",
             "monthly_category_caps", "manual_entry_category_defaults",
-            "category_analysis_checkpoints"
+            "category_analysis_checkpoints", "category_month_approval"
     };
     // Old encrypted archives predate the last two namespaces. They must not
     // wipe the user's newer local preferences when restored. A new archive
@@ -25,7 +25,7 @@ final class BackupSettingsCodec {
     static boolean newlyBackedUpNamespace(String file) {
         return "monthly_category_caps".equals(file)
                 || "manual_entry_category_defaults".equals(file)
-                || "category_analysis_checkpoints".equals(file);
+                || "category_analysis_checkpoints".equals(file) || "category_month_approval".equals(file);
     }
 
     static boolean shouldRestoreNamespace(String file, Map<String, Object> values) {

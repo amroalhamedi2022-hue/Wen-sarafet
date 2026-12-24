@@ -40,7 +40,7 @@ public final class TransactionSearchRules {
                 "EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id),t.affects_balance " +
                 "FROM transactions t JOIN accounts a ON a.id=t.account_id " +
                 "LEFT JOIN accounts d ON d.id=t.destination_account_id " +
-                "LEFT JOIN categories c ON c.id=t.category_id WHERE 1=1");
+                "LEFT JOIN categories c ON c.id=t.category_id WHERE NOT EXISTS(SELECT 1 FROM retained_transactions h WHERE h.id=t.id)");
         List<String> args = new ArrayList<>();
         if (type != null && !type.isEmpty()) {
             sql.append(" AND t.type=?");

@@ -41,6 +41,7 @@ public final class Models {
     }
 
     public static final class Transaction {
+        public Long reportAmountMinor; // drill-down contribution, never used for posting
         public long id;
         public String type;
         public long amountMinor;
