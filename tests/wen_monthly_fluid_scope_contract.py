@@ -7,9 +7,10 @@ def present(path):return (ROOT/path).read_text(encoding="utf-8")
 prefix="app/src/main/java/app/wensarafet/tracker/"
 allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenContextualDialog","NavigationLiquidMaterial")}
 allowed.add("app/src/main/AndroidManifest.xml")
+allowed.update({"app/src/androidTest/java/app/wensarafet/tracker/Wen228InstrumentedTest.java","app/src/androidTest/java/app/wensarafet/tracker/Wen230InstrumentedTest.java"})
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
-assert present("app/build.gradle")==git("show",BASE+":app/build.gradle")
+assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 36").replace('versionName "2.2.9"','versionName "2.3.0"')
 import xml.etree.ElementTree as ET
 old=ET.fromstring(git("show",BASE+":app/src/main/AndroidManifest.xml"))
 new=ET.fromstring(present("app/src/main/AndroidManifest.xml"))

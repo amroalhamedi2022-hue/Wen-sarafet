@@ -51,13 +51,13 @@ jobs:
         run: |
           set -euo pipefail
           INPUT="app/build/outputs/apk/release/app-release-unsigned.apk"
-          OUTPUT="build/unsigned/Wen-Sarafet-2.2.9-aligned-UNSIGNED.apk"
+          OUTPUT="build/unsigned/Wen-Sarafet-2.3.0-aligned-UNSIGNED.apk"
           test -s "$INPUT"
           mkdir -p build/unsigned
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -f -P 16 -v 4 "$INPUT" "$OUTPUT"
           "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 "$OUTPUT"
           BADGING="$("$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$OUTPUT")"
-          grep -Fq "package: name='app.wensarafet.tracker' versionCode='35' versionName='2.2.9'" <<< "$BADGING"
+          grep -Fq "package: name='app.wensarafet.tracker' versionCode='36' versionName='2.3.0'" <<< "$BADGING"
           "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging "$OUTPUT" | head -4
           if "$ANDROID_HOME/build-tools/35.0.0/aapt" dump xmltree "$OUTPUT" AndroidManifest.xml | grep -Eq 'android:debuggable.*0xffffffff'; then
             echo 'ERROR: release is debuggable' >&2
@@ -76,17 +76,22 @@ jobs:
         run: |
           mkdir -p build/release-tools
           cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" build/release-tools/apksigner.jar
+          # Public SDK binaries only, for independent local manifest/alignment verification.
+          SDK_BIN="$ANDROID_HOME/build-tools/35.0.0"
+          SDK_FILES=(aapt zipalign)
+          if [[ -d "$SDK_BIN/lib64" ]]; then SDK_FILES+=(lib64); fi
+          tar -C "$SDK_BIN" -czf build/release-tools/sdk-binary-checks.tar.gz "${SDK_FILES[@]}"
       - name: Upload Android SDK public signature utility
         uses: actions/upload-artifact@v4
         with:
           name: android-sdk-apksigner-tool
-          path: build/release-tools/apksigner.jar
+          path: build/release-tools/
           retention-days: 2
           if-no-files-found: error
       - name: Upload UNSIGNED original application package for private offline signing
         uses: actions/upload-artifact@v4
         with:
-          name: wen-2-2-9-original-package-unsigned
-          path: build/unsigned/Wen-Sarafet-2.2.9-aligned-UNSIGNED.apk
+          name: wen-2-3-0-original-package-unsigned
+          path: build/unsigned/Wen-Sarafet-2.3.0-aligned-UNSIGNED.apk
           if-no-files-found: error
           retention-days: 2
