@@ -14,7 +14,7 @@ import java.util.Locale;
 
 public final class FinanceDbHelper extends SQLiteOpenHelper {
     private static final String DB_NAME = "wen_sarafet.db";
-    static final int DB_VERSION = 16; // Shared with backup preflight; reject newer schema before replacement.
+    static final int DB_VERSION = 17; // Shared with backup preflight; reject newer schema before replacement.
     private final Context appContext;
 
     public FinanceDbHelper(Context context) {
@@ -42,6 +42,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         seed(db);
         createAuditSchema(db);
         createSafeUndoSchema(db);
+        createRetainedSchema(db);
         UndoJournal.create(db);
     }
 
@@ -112,7 +113,32 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             // Refresh only audit triggers. Preserve all financial and historical rows.
             recreateAuditTriggers(db);
         }
-        if(oldVersion<16)UndoJournal.create(db); // additive, no edits to existing rows
+        if(oldVersion<17) { createRetainedSchema(db); UndoJournal.create(db); } // additive
+    }
+
+    private static void createRetainedSchema(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS retained_transactions (id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE, hidden_at INTEGER NOT NULL)");
+    }
+    public boolean isTransactionRetained(long id) {
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT 1 FROM retained_transactions WHERE id=?",new String[]{String.valueOf(id)})){return c.moveToFirst();}
+    }
+    public void setTransactionRetained(long id,boolean retained) {
+        SQLiteDatabase db=getWritableDatabase(); db.beginTransaction();
+        try {
+            long group=UndoJournal.begin(db,retained?"إخفاء عملية مع إبقاء أثرها":"استعادة عملية إلى السجل");
+            if(getTransactionById(id)==null) throw new IllegalArgumentException("العملية غير موجودة");
+            String[] args={String.valueOf(id)};
+            if(retained) {
+                if(!isTransactionRetained(id)){ContentValues v=new ContentValues();v.put("id",id);v.put("hidden_at",System.currentTimeMillis());db.insertOrThrow("retained_transactions",null,v);}
+            } else db.delete("retained_transactions","id=?",args);
+            UndoJournal.finish(db,group); db.setTransactionSuccessful();
+        } finally {db.endTransaction();}
+    }
+    public List<Models.Transaction> getRetainedTransactions(int limit,int offset) {
+        List<Models.Transaction> result=new ArrayList<>();
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT id FROM retained_transactions ORDER BY hidden_at DESC,id DESC LIMIT ? OFFSET ?",new String[]{String.valueOf(limit),String.valueOf(offset)})){
+            while(c.moveToNext()){Models.Transaction tx=getTransactionById(c.getLong(0));if(tx!=null)result.add(tx);}
+        } return result;
     }
 
     private static void backfillLegacyPostedBalanceImpact(SQLiteDatabase db) {
@@ -568,7 +594,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id),t.affects_balance " +
                 "FROM transactions t JOIN accounts a ON a.id=t.account_id " +
                 "LEFT JOIN accounts d ON d.id=t.destination_account_id LEFT JOIN categories c ON c.id=t.category_id " +
-                "ORDER BY t.created_at DESC,t.id DESC LIMIT ?";
+                "WHERE NOT EXISTS(SELECT 1 FROM retained_transactions h WHERE h.id=t.id) ORDER BY t.created_at DESC,t.id DESC LIMIT ?";
         try (Cursor c = getReadableDatabase().rawQuery(sql, new String[]{String.valueOf(limit)})) {
             while (c.moveToNext()) {
                 Models.Transaction tx = new Models.Transaction();
@@ -670,7 +696,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 "EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id),t.affects_balance " +
                 "FROM transactions t JOIN accounts a ON a.id=t.account_id " +
                 "LEFT JOIN accounts d ON d.id=t.destination_account_id LEFT JOIN categories c ON c.id=t.category_id " +
-                "WHERE t.type IN (?,?) AND t.special_kind IS NULL AND t.category_id IS NULL " +
+                 "WHERE t.type IN (?,?) AND t.special_kind IS NULL AND t.category_id IS NULL AND NOT EXISTS(SELECT 1 FROM retained_transactions h WHERE h.id=t.id) " +
                 "AND NOT EXISTS(SELECT 1 FROM transaction_splits x WHERE x.transaction_id=t.id) " +
                 "ORDER BY t.created_at DESC,t.id DESC";
         String[] args = {FinanceRules.EXPENSE, FinanceRules.INCOME};
@@ -692,7 +718,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
     /** Expense classification reminders must not fire with zero unclassified expenses. */
     public int getPendingExpenseClassificationCount() {
         String sql = "SELECT (SELECT COUNT(*) FROM transactions t WHERE t.type=? " +
-                "AND t.special_kind IS NULL AND t.category_id IS NULL " +
+                "AND t.special_kind IS NULL AND t.category_id IS NULL AND NOT EXISTS(SELECT 1 FROM retained_transactions h WHERE h.id=t.id) " +
                 "AND NOT EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id)) " +
                 "+ (SELECT COUNT(*) FROM capture_inbox WHERE status='PENDING' AND inferred_type=?)";
         try (Cursor c = getReadableDatabase().rawQuery(sql,
@@ -782,36 +808,35 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
         return result;
     }
 
-    /** Incoming earned income vs incoming money received as a transfer category; debt receipts excluded. */
-    public long getIncomeTotal(String currency,long startInclusive,long endExclusive,boolean receivedOnly) {
-        String sql="SELECT COALESCE(SUM(t.amount_minor),0) FROM transactions t " +
-                "LEFT JOIN categories c ON c.id=t.category_id WHERE t.type=? " +
-                "AND t.currency=? AND t.special_kind IS NULL " +
-                "AND t.created_at>=? AND t.created_at<? AND t.category_id IS NOT NULL " +
+    /** One shared predicate for totals and drill-down; a split contributes only its matching parts. */
+    private static String incomeReportItemsSql(boolean receivedOnly) {
+        String predicate=" WHERE t.type=? AND t.currency=? AND t.special_kind IS NULL AND t.created_at>=? AND t.created_at<? "+
                 (receivedOnly?"AND c.name='حوالة مستلمة'":"AND c.name!='حوالة مستلمة'");
-        try(Cursor cursor=getReadableDatabase().rawQuery(sql,new String[]{FinanceRules.INCOME,currency,
-                String.valueOf(startInclusive),String.valueOf(endExclusive)})) {
+        return "SELECT t.id transaction_id,t.amount_minor value FROM transactions t JOIN categories c ON c.id=t.category_id"+
+                predicate+" AND NOT EXISTS(SELECT 1 FROM transaction_splits x WHERE x.transaction_id=t.id) "+
+                "UNION ALL SELECT t.id,s.amount_minor FROM transaction_splits s JOIN transactions t ON t.id=s.transaction_id JOIN categories c ON c.id=s.category_id"+
+                predicate+" AND s.special_kind IS NULL";
+    }
+    private static String[] incomeReportArgs(String currency,long start,long end){
+        String a=String.valueOf(start),b=String.valueOf(end);
+        return new String[]{FinanceRules.INCOME,currency,a,b,FinanceRules.INCOME,currency,a,b};
+    }
+    public long getIncomeTotal(String currency,long startInclusive,long endExclusive,boolean receivedOnly) {
+        String sql="SELECT COALESCE(SUM(value),0) FROM ("+incomeReportItemsSql(receivedOnly)+")";
+        try(Cursor cursor=getReadableDatabase().rawQuery(sql,incomeReportArgs(currency,startInclusive,endExclusive))){
             return cursor.moveToFirst()?cursor.getLong(0):0L;
         }
     }
-
-    /** Exact item-level counterpart of getIncomeTotal. Split/debt/internal transfers
-     * never appear here; only categorized non-special INCOME rows are counted. */
-    public List<Models.Transaction> getIncomeTransactions(String currency, long startInclusive,
-                                                          long endExclusive, boolean receivedOnly) {
-        List<Models.Transaction> result = new ArrayList<>();
-        String sql = "SELECT t.id,t.type,t.amount_minor,t.currency,t.account_id,t.destination_account_id,"
-                + "a.name,d.name,c.name,c.emoji,t.note,t.raw_text,t.needs_review,t.created_at,"
-                + "EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id),t.affects_balance "
-                + "FROM transactions t JOIN accounts a ON a.id=t.account_id "
-                + "LEFT JOIN accounts d ON d.id=t.destination_account_id "
-                + "LEFT JOIN categories c ON c.id=t.category_id "
-                + "WHERE t.type=? AND t.currency=? AND t.special_kind IS NULL "
-                + "AND t.created_at>=? AND t.created_at<? AND t.category_id IS NOT NULL "
-                + (receivedOnly ? "AND c.name='حوالة مستلمة' " : "AND c.name!='حوالة مستلمة' ")
-                + "ORDER BY t.created_at DESC,t.id DESC";
-        String[] args = {FinanceRules.INCOME,currency,
-                String.valueOf(startInclusive),String.valueOf(endExclusive)};
+    public List<Models.Transaction> getIncomeTransactions(String currency,long startInclusive,long endExclusive,boolean receivedOnly) {
+        List<Models.Transaction> result=new ArrayList<>();
+        String sql="SELECT t.id,t.type,t.amount_minor,t.currency,t.account_id,t.destination_account_id,"
+                +"a.name,d.name,c.name,c.emoji,t.note,t.raw_text,t.needs_review,t.created_at,"
+                +"EXISTS(SELECT 1 FROM transaction_splits s WHERE s.transaction_id=t.id),t.affects_balance,m.report_amount "
+                +"FROM transactions t JOIN accounts a ON a.id=t.account_id "
+                +"JOIN (SELECT transaction_id,SUM(value) report_amount FROM ("+incomeReportItemsSql(receivedOnly)+") GROUP BY transaction_id) m ON m.transaction_id=t.id "
+                +"LEFT JOIN accounts d ON d.id=t.destination_account_id LEFT JOIN categories c ON c.id=t.category_id "
+                +"ORDER BY t.created_at DESC,t.id DESC";
+        String[] args=incomeReportArgs(currency,startInclusive,endExclusive);
         try(Cursor c=getReadableDatabase().rawQuery(sql,args)) {
             while(c.moveToNext()) {
                 Models.Transaction tx = new Models.Transaction();
@@ -824,6 +849,7 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
                 tx.note = c.getString(10); tx.rawText = c.isNull(11) ? null : c.getString(11);
                 tx.needsReview = c.getInt(12) == 1; tx.createdAt = c.getLong(13);
                 tx.hasSplits = c.getInt(14) == 1; tx.affectsBalance = c.getInt(15) == 1;
+                tx.reportAmountMinor=c.getLong(16);
                 populateSpecial(tx);
                 result.add(tx);
             }
@@ -1099,12 +1125,12 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             } else {
                 if (destinationId != null) throw new IllegalArgumentException("الحساب المستلم متاح للتحويل فقط");
                 if (splits != null && !splits.isEmpty()) {
-                    if (!FinanceRules.EXPENSE.equals(type))
-                        throw new IllegalArgumentException("التقسيم متاح للمصروف فقط");
+                    if (!FinanceRules.EXPENSE.equals(type) && !FinanceRules.INCOME.equals(type))
+                        throw new IllegalArgumentException("نوع العملية لا يقبل التقسيم");
                     SplitDebtRules.checkParts(amountMinor, splits);
                     for (Models.SplitInput split : splits) {
                         if (split.specialKind == null) requireCategoryForType(db, split.categoryId, type);
-                        else { validateDebtDirection(split.debtDirection); requireDebtPerson(split.debtPersonId); }
+                        else { if(!FinanceRules.EXPENSE.equals(type))throw new IllegalArgumentException("تقسيم الدخل متاح للتصنيفات العادية فقط"); validateDebtDirection(split.debtDirection); requireDebtPerson(split.debtPersonId); }
                     }
                     categoryId = null;
                 } else {
@@ -1836,12 +1862,13 @@ public final class FinanceDbHelper extends SQLiteOpenHelper {
             } else {
                 destinationId = null;
                 if (splits != null && !splits.isEmpty()) {
-                    if (!FinanceRules.EXPENSE.equals(newType)) throw new IllegalArgumentException("التقسيم متاح للمصروف فقط");
+                    if (!FinanceRules.EXPENSE.equals(newType) && !FinanceRules.INCOME.equals(newType)) throw new IllegalArgumentException("نوع العملية لا يقبل التقسيم");
                     SplitDebtRules.checkParts(amount, splits);
                     for (Models.SplitInput split : splits) {
                         if (split.specialKind == null)
                             requireCategoryForType(writable, split.categoryId, newType);
                         else {
+                            if(!FinanceRules.EXPENSE.equals(newType))throw new IllegalArgumentException("تقسيم الدخل متاح للتصنيفات العادية فقط");
                             validateDebtDirection(split.debtDirection);
                             requireDebtPerson(split.debtPersonId);
                         }

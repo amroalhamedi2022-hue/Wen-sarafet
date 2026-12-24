@@ -29,6 +29,13 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Verify new monthly, contact lookup and financial SQL rules
+        run: |
+          mkdir -p build/new-rules-test
+          javac -encoding UTF-8 -d build/new-rules-test app/src/main/java/app/wensarafet/tracker/{PalestinianMobileNumber,WidgetPhoneSuggestions,CategoryMonthRules}.java tests/{WidgetPhoneSuggestionsTest,CategoryMonthRulesTest}.java
+          java -cp build/new-rules-test app.wensarafet.tracker.WidgetPhoneSuggestionsTest
+          java -cp build/new-rules-test app.wensarafet.tracker.CategoryMonthRulesTest
+          python3 tests/month_income_retention_contract.py
       - name: Install Android SDK 35 from preinstalled runner tools
         run: |
           test -n "$ANDROID_HOME"
