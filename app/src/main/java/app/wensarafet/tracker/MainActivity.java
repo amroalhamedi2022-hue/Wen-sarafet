@@ -314,6 +314,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStart() {
         super.onStart();
+        WenLiquidFeedback.prepare(this);
         if (startupCheckRunning || !startupResolved || activationScreenVisible) return;
         if (!LicenseManager.isActivated(this)) { showActivationScreen(); return; }
         if (!hasStarted) { hasStarted = true; return; }
@@ -324,6 +325,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onStop() {
         subDrag.clear();
+        WenLiquidFeedback.release();
         super.onStop();
         backgroundAt = System.currentTimeMillis();
     }
@@ -614,6 +616,7 @@ public final class MainActivity extends Activity {
             return;
         }
         if (addScreenVisible || subScreenVisible || currentTab != TAB_HOME) {
+            if(addScreenVisible&&activeScreen!=null)WenLiquidFeedback.fab(activeScreen,false);
             showMain(false);
             return;
         }
@@ -683,6 +686,7 @@ public final class MainActivity extends Activity {
         fab.setOnClickListener(v -> {
             // The FAB reveal is identical in every theme. This remains a
             // view-only transition and never delays or replaces the action.
+            WenLiquidFeedback.fab(v,true);
             visualMotion.markFabTap(v, screenHost);
             showAddTransaction(); // exact same original action, still immediate
         });
@@ -2253,6 +2257,8 @@ public final class MainActivity extends Activity {
 
         content.addView(sectionTitle("صوت واهتزاز الإشعارات", "إعداد مستقل لكل نوع"));
         content.addView(notificationSettingsCard());
+        content.addView(sectionTitle("الحركة والصوت واللمس", "المؤثرات الزجاجية داخل التطبيق"));
+        content.addView(WenLiquidSettings.build(this));
 
         content.addView(sectionTitle("النسخ الاحتياطي", "محلي ومشفّر فقط"));
         LinearLayout backupCard = Ui.column(this); backupCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));

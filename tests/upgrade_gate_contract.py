@@ -22,7 +22,7 @@ command = ('set -euo pipefail\nPROJECT_DIR="$1"\n'
            + '\nprintf "%s|%s" "$APP_VERSION_CODE" "$APP_VERSION_NAME"\n')
 parsed = subprocess.run(["bash", "-c", command, "bash", str(root)],
                         capture_output=True, text=True, check=True)
-assert parsed.stdout == "37|2.3.1", parsed
+assert parsed.stdout == "38|2.3.2", parsed
 
 cert = "6b8268e5b647b12a2aa055d7a22f7b8ea888e40fb863e74409938aad4ec789c9"
 with tempfile.TemporaryDirectory() as directory:
@@ -65,9 +65,10 @@ case "$2" in
       *current-228*) code=34 ;;
       *current-229*) code=35 ;;
       *current-230*) code=36 ;;
-      *) code=37 ;;
+      *current-231*) code=37 ;;
+      *) code=38 ;;
     esac
-    echo "package: name='$pkg' versionCode='$code' versionName='2.3.1'"
+    echo "package: name='$pkg' versionCode='$code' versionName='2.3.2'"
     ;;
   xmltree)
     case "$3" in
@@ -105,7 +106,7 @@ esac
         ["bash", str(checker), str(trusted188), str(home / "candidate.apk")],
         env=env, capture_output=True, text=True,
     )
-    assert verified188.returncode == 0 and "24 -> 37" in verified188.stdout, (
+    assert verified188.returncode == 0 and "24 -> 38" in verified188.stdout, (
         verified188.stdout, verified188.stderr
     )
     # Validate every newer original-signed predecessor without replacing the signer gate.
@@ -114,14 +115,14 @@ esac
                                ("current-190.apk", 27),
                                ("current-200.apk", 28),
                                ("current-210.apk", 29),
-                               ("current-220.apk", 30), ("current-228.apk", 34), ("current-229.apk", 35), ("current-230.apk", 36)):
+                               ("current-220.apk", 30), ("current-228.apk", 34), ("current-229.apk", 35), ("current-230.apk", 36), ("current-231.apk",37)):
         prior = home / old_name
         prior.write_bytes(b"fake previously signed owner APK")
         verified = subprocess.run(
             ["bash", str(checker), str(prior), str(home / "candidate.apk")],
             env=env, capture_output=True, text=True,
         )
-        assert verified.returncode == 0 and f"{old_code} -> 37" in verified.stdout, (
+        assert verified.returncode == 0 and f"{old_code} -> 38" in verified.stdout, (
             old_name, verified.stdout, verified.stderr
         )
     stale = home / "same-as-current.apk"

@@ -351,6 +351,11 @@ public final class QuickActionActivity extends Activity {
         suggestionsHandler.postDelayed(pendingSuggestion,90L);
     }
 
+    @Override protected void onStop(){
+        WenLiquidFeedback.release();
+        super.onStop();
+    }
+
     @Override protected void onDestroy(){
         ++suggestionGeneration;
         suggestionsHandler.removeCallbacksAndMessages(null);

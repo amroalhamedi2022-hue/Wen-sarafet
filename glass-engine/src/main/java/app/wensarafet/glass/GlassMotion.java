@@ -158,7 +158,12 @@ public final class GlassMotion {
             morphAnimator = ValueAnimator.ofFloat(
                     glass != null ? glass.getMorph() : materialProgress, destination);
             morphAnimator.setDuration(duration);
-            morphAnimator.setInterpolator(COMPRESS);
+            morphAnimator.setInterpolator(materialBridge==null?COMPRESS:fraction -> {
+                if(fraction<=0f)return 0f;if(fraction>=1f)return 1f;
+                // Kit 460 N/m, damping ratio .74; finite, no second frame loop.
+                double omega=Math.sqrt(460),d=.74,wd=omega*Math.sqrt(1-d*d),t=fraction*.36;
+                return (float)Math.max(0,Math.min(1,1-Math.exp(-d*omega*t)*(Math.cos(wd*t)+d*omega/wd*Math.sin(wd*t))));
+            });
             morphAnimator.addUpdateListener(a -> {
                 float progress = (Float) a.getAnimatedValue();
                 if (glass != null) glass.setMorph(progress);

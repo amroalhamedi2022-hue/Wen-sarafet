@@ -5,7 +5,7 @@ BASE="98c3ae03f7ab96bfb99d035bb3e04038bacf784f"
 def git(*args):return subprocess.check_output(["git",*args],cwd=ROOT,text=True)
 def present(path):return (ROOT/path).read_text(encoding="utf-8")
 prefix="app/src/main/java/app/wensarafet/tracker/"
-allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenContextualDialog","NavigationLiquidMaterial")}
+allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenContextualDialog","NavigationLiquidMaterial","WenLiquidFeedback","WenLiquidPhysics","WenLiquidSettings")}
 allowed.add("app/src/main/AndroidManifest.xml")
 allowed.add(prefix+"Ui.java")
 # Only the press binding and its now-unused import may change in Ui.
@@ -15,9 +15,11 @@ assert before_press(present(prefix+"Ui.java"))==before_press(git("show",BASE+":"
 allowed.update({"app/src/androidTest/java/app/wensarafet/tracker/Wen228InstrumentedTest.java","app/src/androidTest/java/app/wensarafet/tracker/Wen230InstrumentedTest.java"})
 allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("SplitRemainderInstrumentedTest","ThemeCatalogueInstrumentedTest","ReferenceThemesInstrumentedTest")})
 allowed.update({"app/src/debug/AndroidManifest.xml","app/src/debug/java/app/wensarafet/tracker/WenMotionTestHostActivity.java"})
+allowed.add("glass-engine/src/main/java/app/wensarafet/glass/GlassMotion.java")
+allowed.update("app/src/main/res/raw/wen_liquid_"+n+".wav" for n in ("tap","tab","confirm","switch_on","switch_off","fab_open","fab_close","hold_1","hold_2","hold_3","hold_4","hold_5"))
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
-assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 37").replace('versionName "2.2.9"','versionName "2.3.1"')
+assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("minSdk 33","minSdk 34").replace("versionCode 35","versionCode 38").replace('versionName "2.2.9"','versionName "2.3.2"')
 import xml.etree.ElementTree as ET
 old=ET.fromstring(git("show",BASE+":app/src/main/AndroidManifest.xml"))
 new=ET.fromstring(present("app/src/main/AndroidManifest.xml"))

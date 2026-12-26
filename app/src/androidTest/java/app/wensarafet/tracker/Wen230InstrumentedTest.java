@@ -154,9 +154,45 @@ public final class Wen230InstrumentedTest {
             {"app.wensarafet.tracker.NavigationLiquidMaterial","INK"}}) {
             java.lang.reflect.Field field=Class.forName(spec[0]).getDeclaredField(spec[1]);
             field.setAccessible(true);
-            assertNotNull(new android.graphics.RuntimeShader((String)field.get(null)));
+            android.graphics.RuntimeShader shader=new android.graphics.RuntimeShader((String)field.get(null));
+            shader.setFloatUniform("size",320f,64f);
+            shader.setFloatUniform("center",spec[1].equals("INK")?160f:.5f,spec[1].equals("INK")?32f:.5f);
+            if(spec[1].equals("INK")){
+                shader.setFloatUniform("radius",40f,28f);shader.setFloatUniform("active",1f);shader.setFloatUniform("dark",1f);
+            }else{
+                shader.setFloatUniform("amount",1f);shader.setFloatUniform("shock",.5f);shader.setFloatUniform("fab",1f);
+            }
+            assertNotNull(android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"src"));
         }
     }
+    @Test public void liquidAudioSettingsAndAllClips(){
+        final String file="liquid-test-"+UUID.randomUUID();
+        Context context=new ContextWrapper(target){
+            @Override public android.content.SharedPreferences getSharedPreferences(String ignored,int mode){
+                return target.getSharedPreferences(file,mode);
+            }
+        };
+        try {
+            assertTrue(WenLiquidFeedback.soundEnabled(context));assertEquals(25,WenLiquidFeedback.volume(context));
+            WenLiquidFeedback.prefs(context).edit().putInt(WenLiquidFeedback.VOLUME,0).commit();
+            assertFalse(WenLiquidFeedback.soundEnabled(context));
+            WenLiquidFeedback.prefs(context).edit().putInt(WenLiquidFeedback.VOLUME,130).putBoolean(WenLiquidFeedback.SOUND,false).commit();
+            assertEquals(100,WenLiquidFeedback.volume(context));assertFalse(WenLiquidFeedback.soundEnabled(context));
+            assertEquals(12,WenLiquidFeedback.CLIPS.length);
+            for(int id:WenLiquidFeedback.CLIPS)try(java.io.InputStream stream=target.getResources().openRawResource(id)){
+                byte[] header=new byte[12];assertEquals(12,stream.read(header));
+                assertEquals("RIFF",new String(header,0,4,java.nio.charset.StandardCharsets.US_ASCII));
+                assertEquals("WAVE",new String(header,8,4,java.nio.charset.StandardCharsets.US_ASCII));
+            }catch(java.io.IOException e){throw new AssertionError(e);}
+            assertEquals(0f,WenLiquidPhysics.spring(0,420,.56f,.39f),.001f);
+            assertEquals(1f,WenLiquidPhysics.spring(1,420,.56f,.39f),.001f);
+            for(int i=0;i<=100;i++){
+                float v=WenLiquidPhysics.spring(i/100f,420,.56f,.39f);
+                assertTrue(v>=0&&v<=1.04f);
+            }
+        }finally{target.deleteSharedPreferences(file);}
+    }
+
     @Test public void widgetRecipientHistoryPersistsAndSupportsSuffix() throws Exception {
         final String prefs="widget-test-"+UUID.randomUUID();
         Context context=new ContextWrapper(target){

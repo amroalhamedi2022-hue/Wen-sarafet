@@ -51,8 +51,8 @@ if [[ "$old_package" != "$expected_package" || "$new_package" != "$expected_pack
   exit 1
 fi
 if [[ ! "$old_version" =~ ^[0-9]+$ || ! "$new_version" =~ ^[0-9]+$ ||
-      "$old_version" -lt 16 || "$old_version" -gt 36 || "$new_version" -le "$old_version" ]]; then
-  echo "BLOCKED: installed versionCode must be a trusted owner-signed release from 16 through 36, and the update must have a higher versionCode" >&2
+      "$old_version" -lt 16 || "$old_version" -gt 37 || "$new_version" -le "$old_version" ]]; then
+  echo "BLOCKED: installed versionCode must be a trusted owner-signed release from 16 through 37, and the update must have a higher versionCode" >&2
   exit 1
 fi
 if "$aapt" dump xmltree "$candidate" AndroidManifest.xml |

@@ -232,3 +232,4 @@ compile "$PROJECT_DIR/app/src/main/java/app/wensarafet/tracker/CategoryMonthRule
 java -cp "$OUT_DIR" app.wensarafet.tracker.CategoryMonthRulesTest
 java -cp "$OUT_DIR" app.wensarafet.tracker.WidgetPhoneSuggestionsTest
 python3 "$PROJECT_DIR/tests/month_income_retention_contract.py"
+python3 "$PROJECT_DIR/tests/wen_liquid_232_contract.py"

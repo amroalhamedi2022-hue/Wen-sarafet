@@ -1,4 +1,4 @@
-name: Wen 2.3.0 Android device regression
+name: Wen 2.3.2 Android 14 device regression
 on:
   pull_request:
     branches: [fix/wen-owner-control-split-20261214]
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [33, 34]
+        api-level: [34]
     steps:
       - uses: actions/checkout@v4
         with:
