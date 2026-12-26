@@ -1,9 +1,10 @@
-name: Wen 2.3.2 Android 14 device regression
+name: Wen 2.3.3 Android 13/14 device regression
 on:
   pull_request:
-    branches: [fix/wen-owner-control-split-20261214]
+    branches: [fix/wen-owner-control-split-20261214, feature/wen-fluid-controls-20261226]
     paths:
       - 'app/**'
+      - 'glass-engine/**'
       - 'tests/**'
       - '.github/workflows/wen-230-device-regression.yml'
   workflow_dispatch:
@@ -20,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api-level: [34]
+        api-level: [33, 34]
     steps:
       - uses: actions/checkout@v4
         with:

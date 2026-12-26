@@ -26,6 +26,12 @@ public final class WenNavigationTrack extends FrameLayout {
         void positionChanged();
         /** The glass caustic is painted AFTER glyphs in the SAME track canvas. */
         void drawForeground(Canvas canvas);
+        /** Starts a spring-driven touch/drag gesture from the current lens position. */
+        default void beginGesture(float pointerX, float selectedCenterX) { follow(pointerX); }
+        /** Smoothly releases and returns the optical lens back to the selected tab center. */
+        default void releaseTo(float targetCenterX) { morph(0f); }
+        /** Smoothly deflates the active lens in-place after a cross-tab handoff. */
+        default void handoffSettle(float targetCenterX) { morph(0f); }
     }
     private GlassGestureBridge externalGlassBridge;
 
@@ -111,6 +117,7 @@ public final class WenNavigationTrack extends FrameLayout {
     }
 
     @Override protected void onDetachedFromWindow() {
+        if (externalGlassBridge != null) externalGlassBridge.reset();
         optic.discard();
         super.onDetachedFromWindow();
     }

@@ -232,4 +232,10 @@ compile "$PROJECT_DIR/app/src/main/java/app/wensarafet/tracker/CategoryMonthRule
 java -cp "$OUT_DIR" app.wensarafet.tracker.CategoryMonthRulesTest
 java -cp "$OUT_DIR" app.wensarafet.tracker.WidgetPhoneSuggestionsTest
 python3 "$PROJECT_DIR/tests/month_income_retention_contract.py"
-python3 "$PROJECT_DIR/tests/wen_liquid_232_contract.py"
+HISTORICAL_TREE=$(mktemp -d)
+git -C "$PROJECT_DIR" worktree add --detach "$HISTORICAL_TREE" 4babef2a524ee7e75f8dfe4222d1ef18dfaadaff
+trap 'git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"' EXIT
+python3 "$HISTORICAL_TREE/tests/wen_liquid_232_contract.py"
+git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"
+trap - EXIT
+python3 "$PROJECT_DIR/tests/wen_liquid_233_contract.py"
