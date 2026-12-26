@@ -30,7 +30,7 @@ for required in ("writable.beginTransaction();",
                  "writable.endTransaction();", "BalanceWidgetProvider.updateAll(appContext);"):
     assert required in method,required
 # Owner explicitly removed this action from the edit menu: no UI call path is allowed.
-menu=ui_source.split("private void showTransactionEditMenu(Models.Transaction tx)",1)[1].split(
+menu=ui_source.split("private void showTransactionEditMenu(Models.Transaction tx, View anchor)",1)[1].split(
     "private void showSimpleManualTransactionEditDialog(",1)[0]
 assert "showSimpleManualTransactionEditDialog(tx)" not in menu
 assert "تعديل المبلغ والملاحظة" not in menu

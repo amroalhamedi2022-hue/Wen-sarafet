@@ -29,5 +29,9 @@
             android:name=".OwnerThemeCaptureReceiver"
             android:exported="true"
             android:label="Owner visual capture theme" />
+        <!-- Debug-only focusable host for isolated native window Back tests. -->
+        <activity android:name=".WenMotionTestHostActivity"
+            android:exported="false" android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:showWhenLocked="true" android:turnScreenOn="true" />
     </application>
 </manifest>

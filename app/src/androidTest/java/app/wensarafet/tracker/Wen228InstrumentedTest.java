@@ -109,7 +109,7 @@ public class Wen228InstrumentedTest {
         for(String name:names)sql.execSQL("DROP TRIGGER "+name);
         sql.execSQL("DROP TABLE undo_context");sql.execSQL("DROP TABLE undo_ranges");sql.execSQL("DROP TABLE undo_rows");sql.execSQL("DROP TABLE undo_groups");
         sql.setVersion(15);db.close();db=new FinanceDbHelper(ctx);
-        assertEquals(16,db.getWritableDatabase().getVersion());balances(9000,2000);
+        assertEquals(17,db.getWritableDatabase().getVersion());balances(9000,2000);
         assertEquals(1000,scalar("SELECT balance_impact_minor FROM transactions WHERE id="+tx));
         assertEquals(1,scalar("SELECT COUNT(*) FROM capture_inbox WHERE transaction_id="+tx));
     }
@@ -117,7 +117,7 @@ public class Wen228InstrumentedTest {
         InstrumentationRegistry.getInstrumentation().runOnMainSync(()->{
             TextView view=new TextView(ctx);ColorDrawable bg=new ColorDrawable(0xffcccccc);
             view.setBackground(bg);AtomicInteger clicks=new AtomicInteger();view.setOnClickListener(v->clicks.incrementAndGet());
-            WenTouchRipple.bindTree(view);assertTrue(view.getForeground() instanceof RippleDrawable);
+            WenTouchRipple.bindTree(view);assertNotNull(view.getForeground());assertFalse(view.getForeground() instanceof RippleDrawable);
             assertSame(bg,view.getBackground());view.performClick();assertEquals(1,clicks.get());
         });
     }
@@ -172,7 +172,7 @@ public class Wen228InstrumentedTest {
             WenTouchRipple.bindTree(v);
             assertTrue(v.getForeground() instanceof android.graphics.drawable.LayerDrawable);
             android.graphics.drawable.LayerDrawable layers=(android.graphics.drawable.LayerDrawable)v.getForeground();
-            assertSame(old,layers.getDrawable(0));assertTrue(layers.getDrawable(1) instanceof RippleDrawable);
+            assertSame(old,layers.getDrawable(0));assertTrue(layers.getDrawable(1).isStateful());assertFalse(layers.getDrawable(1) instanceof RippleDrawable);
             WenTouchRipple.bindTree(v);assertSame(layers,v.getForeground());
         });
     }

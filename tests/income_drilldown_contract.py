@@ -12,24 +12,25 @@ ui = (ROOT / "app/src/main/java/app/wensarafet/tracker/MainActivity.java").read_
 def literals(s):
     return "".join(json.loads(x) for x in re.findall(r'"(?:\\.|[^"\\])*"', s))
 
-total_method = db.split("public long getIncomeTotal(", 1)[1].split(
-    "public List<Models.Transaction> getIncomeTransactions(", 1)[0]
-details_method = db.split("public List<Models.Transaction> getIncomeTransactions(", 1)[1].split(
-    "public long getExpenseTotal(", 1)[0]
-total_base = literals(total_method.split("String sql=", 1)[1].split("(receivedOnly?", 1)[0])
-details_sql_parts = details_method.split("String sql =", 1)[1].split("String[] args", 1)[0]
-details_base = literals(details_sql_parts.split("(receivedOnly ?", 1)[0])
-details_order = literals(details_sql_parts.split(")\n                + ", 1)[1])
-expected_start = ("WHERE t.type=? AND t.currency=? AND t.special_kind IS NULL "
-                  "AND t.created_at>=? AND t.created_at<? AND t.category_id IS NOT NULL")
-assert expected_start in total_base and expected_start in details_base
-assert details_order.strip() == "ORDER BY t.created_at DESC,t.id DESC"
+def income_items(only):
+    method=db.split("private static String incomeReportItemsSql(boolean receivedOnly)",1)[1].split("private static String[] incomeReportArgs",1)[0]
+    pred=literals(method.split("String predicate=",1)[1].split("(receivedOnly?",1)[0])
+    choices=re.findall(r'"(?:\\.|[^"\\])*"',method.split("(receivedOnly?",1)[1].split(";",1)[0])
+    parts=method.split("return ",1)[1].split(";",1)[0].split("predicate")
+    return (pred+json.loads(choices[0 if only else 1])).join(literals(part) for part in parts)
+
+total_method=db.split("public long getIncomeTotal(",1)[1].split("public List<Models.Transaction> getIncomeTransactions(",1)[0]
+detail_method=db.split("public List<Models.Transaction> getIncomeTransactions(",1)[1].split("public long getExpenseTotal(",1)[0]
+assert "incomeReportItemsSql(receivedOnly)" in total_method and "incomeReportItemsSql(receivedOnly)" in detail_method
+total_parts=total_method.split("String sql=",1)[1].split(";",1)[0].split("incomeReportItemsSql(receivedOnly)")
+detail_parts=detail_method.split("String sql=",1)[1].split(";",1)[0].split("incomeReportItemsSql(receivedOnly)")
+def exact(parts,only):return income_items(only).join(literals(part) for part in parts)
 
 conn = sqlite3.connect(":memory:")
 conn.executescript("""
 CREATE TABLE accounts(id INTEGER PRIMARY KEY,name TEXT);
 CREATE TABLE categories(id INTEGER PRIMARY KEY,name TEXT,emoji TEXT);
-CREATE TABLE transaction_splits(transaction_id INTEGER);
+CREATE TABLE transaction_splits(transaction_id INTEGER,category_id INTEGER,amount_minor INTEGER,special_kind TEXT);
 CREATE TABLE transactions(id INTEGER PRIMARY KEY,type TEXT,amount_minor INTEGER,currency TEXT,
  account_id INTEGER,destination_account_id INTEGER,category_id INTEGER,
  note TEXT,raw_text TEXT,needs_review INTEGER,created_at INTEGER,affects_balance INTEGER,special_kind TEXT);
@@ -44,16 +45,18 @@ INSERT INTO transactions VALUES
 (6,'EXPENSE',1000,'ILS',1,NULL,1,'شراء',NULL,0,106,1,NULL),
 (7,'INCOME',800,'USD',1,NULL,2,'عملة أخرى',NULL,0,107,1,NULL),
 (8,'INCOME',700,'ILS',1,NULL,2,'خارج الفترة',NULL,0,9999,1,NULL),
-(9,'INCOME',999,'ILS',1,NULL,NULL,'غير مصنفة',NULL,1,108,1,NULL);
+(9,'INCOME',999,'ILS',1,NULL,NULL,'غير مصنفة',NULL,1,108,1,NULL),
+(10,'INCOME',500,'ILS',1,NULL,NULL,'مقسمة',NULL,0,109,1,NULL);
+INSERT INTO transaction_splits VALUES(10,1,300,NULL),(10,2,200,NULL);
 """)
-for only, expected_ids, expected_sum in [(False, [3, 1], 450), (True, [2], 200)]:
+for only, expected_ids, expected_sum in [(False, [10, 3, 1], 750), (True, [10, 2], 400)]:
     condition = ("AND c.name='حوالة مستلمة'" if only else "AND c.name!='حوالة مستلمة'")
-    args = ("INCOME", "ILS", "100", "200")
-    total = conn.execute(total_base + condition, args).fetchone()[0]
-    detail_sql = details_base + condition + " " + details_order
+    args = ("INCOME", "ILS", "100", "200")*2
+    total = conn.execute(exact(total_parts,only), args).fetchone()[0]
+    detail_sql = exact(detail_parts,only)
     items = conn.execute(detail_sql, args).fetchall()
     assert [x[0] for x in items] == expected_ids, (only, items)
-    assert sum(x[2] for x in items) == total == expected_sum, (only, total, items)
+    assert sum(x[16] for x in items) == total == expected_sum, (only, total, items)
 
 assert "earnedIncomeCard.setOnClickListener" in ui
 assert "receivedIncomeCard.setOnClickListener" in ui

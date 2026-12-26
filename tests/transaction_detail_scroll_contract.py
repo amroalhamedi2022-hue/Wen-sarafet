@@ -9,8 +9,7 @@ details = source.split("private void showTransactionDetails(", 1)[1].split(
     "private void showTransactionEditMenu(", 1)[0]
 assert "ScrollView scroll = new ScrollView(this);" in details
 assert "scroll.addView(content" in details
-assert '.setTitle("تفاصيل العملية")' in details
-assert ".setView(scroll)" in details
+assert 'new WenContextualDialog(this,anchor,"تفاصيل العملية",scroll,actions)' in details
 
 editor = source.split("private void showEditDebtTransactionDialog(", 1)[1].split(
     "private void showCategoryPicker(", 1)[0]

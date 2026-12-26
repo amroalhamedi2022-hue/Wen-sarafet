@@ -42,7 +42,8 @@ assert "scroll.setClipToPadding(false);" in main
 assert "updateHeaderGlass(topBarBackground, scrollY);" in main
 assert "updateHeaderGlass(background, y);" in main
 assert "fab.setBackground(Ui.glassFloatingAddBackground(this));" in main, "FAB must use colourless glass on all themes"
-assert "view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable" in ui
+press = (root / "app/src/main/java/app/wensarafet/tracker/WenTouchRipple.java").read_text(encoding="utf-8")
+assert "view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable" in press
 assert "new app.wensarafet.glass.WenFabBubbleDrawable(" in ui
 assert "glassSelectedNavigationBackground(this, 18)" in main
 assert "glassActionBackground(this, 16, primary)" in main
@@ -87,12 +88,15 @@ assert "final int bodyAlpha = strong ? (lowPower ? 206 : 190)" in engine, "Keep 
 assert "canvas.drawCircle(lensX, lensY, lensRadius, bubble);" in engine
 assert "canvas.drawRect(surface, ambient);" in engine
 assert "if (!lowPower && strong)" in engine
-assert "GlassMotion.bindPress(view, SKY)" in ui, "Restore sandbox finite pressure bubble"
+assert "WenTouchRipple.bind(view)" in ui
+assert "if (base.a <= 0.001) return base;" in press and "half3(base.a)), base.a)" in press
+assert "@Override public void draw(Canvas canvas) {}" in press, "Never paint a rectangular overlay"
+assert "ValueAnimator.areAnimatorsEnabled()" in press and "power.isPowerSaveMode()" in press
 assert "WenFabBubbleDrawable(context, DARK)" in ui, "Restore circular original-Liquid FAB"
 assert "liquid ? 2 : 4" in ui and "liquid ? 125 : 300" in ui, "Fast staged Liquid entrances"
 assert "setDuration(115)" in ui, "Gentle sandbox-style screen reveal"
 assert "if (isLiquidTheme(view.getContext()))" in ui
-assert "if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return false;" in ui
+assert "if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return;" in ui
 assert "ViewPropertyAnimator" not in engine
 fab_bubble = (root / "glass-engine/src/main/java/app/wensarafet/glass/WenFabBubbleDrawable.java").read_text(encoding="utf-8")
 assert "public float getPress()" in fab_bubble and "public void setPress(float fraction)" in fab_bubble
@@ -100,6 +104,6 @@ assert "new RadialGradient" not in fab_bubble, "FAB must not restore the rejecte
 assert "Bitmap" not in fab_bubble and "RenderEffect" not in fab_bubble
 assert "canvas.drawCircle" in fab_bubble, "FAB must remain a one-pass live translucent circle"
 assert "Timer" not in fab_bubble and "postDelayed" not in fab_bubble
-assert "return false; // Never steal existing FAB click/hold actions." in ui
+assert "setOnTouchListener" not in press and "setOnLongClickListener" not in press, "Leave click/hold listeners intact"
 
 print("PASS: component-wide Liquid glass surfaces are passive; other themes retain fallbacks")

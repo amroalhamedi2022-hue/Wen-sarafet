@@ -8,7 +8,6 @@ import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.MotionEvent;
 import android.view.animation.PathInterpolator;
 import android.widget.LinearLayout;
 import android.widget.TextView;
@@ -515,70 +514,8 @@ public final class Ui {
     }
 
     public static void pressAnimation(View view) {
+        // One visual owner. Keep the platform's tap, hold and cancel dispatch.
         WenTouchRipple.bind(view);
         view.post(() -> WenTouchRipple.bind(view));
-        if (isLiquidTheme(view.getContext())
-                || view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable) {
-            // The circular FAB uses the same press response in every theme.
-            if (view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable
-                    && (view.isClickable() || view.isLongClickable())) {
-                final app.wensarafet.glass.WenFabBubbleDrawable bubble =
-                        (app.wensarafet.glass.WenFabBubbleDrawable) view.getBackground();
-                final android.animation.ValueAnimator[] morph = {null};
-                view.setOnTouchListener((v, e) -> {
-                    final int action = e.getActionMasked();
-                    if (action != MotionEvent.ACTION_DOWN
-                            && action != MotionEvent.ACTION_UP
-                            && action != MotionEvent.ACTION_CANCEL) return false;
-                    boolean down = action == MotionEvent.ACTION_DOWN;
-                    if (morph[0] != null) morph[0].cancel();
-                    if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
-                        bubble.setPress(0f);
-                        v.setScaleX(1f);
-                        v.setScaleY(1f);
-                        return false;
-                    }
-                    morph[0] = android.animation.ValueAnimator.ofFloat(
-                            bubble.getPress(), down ? 1f : 0f);
-                    morph[0].setDuration(down ? 155L : 245L);
-                    morph[0].setInterpolator(new PathInterpolator(.2f, .8f, .2f, 1f));
-                    morph[0].addUpdateListener(a -> {
-                        float t = (Float) a.getAnimatedValue();
-                        bubble.setPress(t);
-                    });
-                    morph[0].start();
-                    v.animate().cancel();
-                    v.animate().scaleX(down ? .96f : 1f).scaleY(down ? .96f : 1f)
-                            .setDuration(down ? 90L : 225L).start();
-                    return false; // Never steal existing FAB click/hold actions.
-                });
-                view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
-                    @Override public void onViewAttachedToWindow(View v) {}
-                    @Override public void onViewDetachedFromWindow(View v) {
-                        if (morph[0] != null) morph[0].cancel();
-                        bubble.setPress(0f);
-                        v.animate().cancel();
-                        v.setScaleX(1f);
-                        v.setScaleY(1f);
-                    }
-                });
-                return;
-            }
-            // Reference gold/pink themes keep their established material
-            // and use the pre-existing non-consuming Liquid press engine.
-            app.wensarafet.glass.GlassMotion.bindPress(view, SKY);
-            return;
-        }
-        view.setOnTouchListener((v, event) -> {
-            if (!android.animation.ValueAnimator.areAnimatorsEnabled()) return false;
-            // Preserve exact existing touch behavior for the 16 original themes.
-            if (event.getAction() == MotionEvent.ACTION_DOWN) {
-                v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(90).start();
-            } else if (event.getAction() == MotionEvent.ACTION_UP
-                    || event.getAction() == MotionEvent.ACTION_CANCEL) {
-                v.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
-            }
-            return false;
-        });
     }
 }
