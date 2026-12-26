@@ -148,6 +148,41 @@ public final class Wen230InstrumentedTest {
         if(failure.get()!=null)throw new AssertionError(failure.get());
     }
 
+    @Test public void opticalShadersCompileOnAndroid() throws Exception {
+        for (String[] spec : new String[][]{
+            {"app.wensarafet.tracker.WenTouchRipple$FluidPress","WATER"},
+            {"app.wensarafet.tracker.NavigationLiquidMaterial","INK"}}) {
+            java.lang.reflect.Field field=Class.forName(spec[0]).getDeclaredField(spec[1]);
+            field.setAccessible(true);
+            assertNotNull(new android.graphics.RuntimeShader((String)field.get(null)));
+        }
+    }
+    @Test public void widgetRecipientHistoryPersistsAndSupportsSuffix() throws Exception {
+        final String prefs="widget-test-"+UUID.randomUUID();
+        Context context=new ContextWrapper(target){
+            @Override public android.content.SharedPreferences getSharedPreferences(String ignored,int mode){
+                return target.getSharedPreferences(prefs,mode);
+            }
+        };
+        try {
+            java.lang.reflect.Method read=QuickActionActivity.class.getDeclaredMethod("readHistory",Context.class);
+            java.lang.reflect.Method save=QuickActionActivity.class.getDeclaredMethod("saveHistory",Context.class,java.util.LinkedHashMap.class);
+            read.setAccessible(true);save.setAccessible(true);
+            java.util.LinkedHashMap<String,WidgetPhoneSuggestions.Choice> history=new java.util.LinkedHashMap<>();
+            WidgetPhoneSuggestions.remember(history,"0591234567",1);
+            WidgetPhoneSuggestions.remember(history,"+970591234567",2);
+            save.invoke(null,context,history);
+            @SuppressWarnings("unchecked") java.util.LinkedHashMap<String,WidgetPhoneSuggestions.Choice> restored=
+                (java.util.LinkedHashMap<String,WidgetPhoneSuggestions.Choice>)read.invoke(null,context);
+            assertEquals(1,restored.size());
+            assertEquals(2,restored.get("0591234567").uses);
+            assertEquals("0591234567",WidgetPhoneSuggestions.match(restored.values(),"567").get(0).number);
+            assertEquals("0591234567",WidgetPhoneSuggestions.match(restored.values(),"").get(0).number);
+            restored.clear();save.invoke(null,context,restored);
+            assertTrue(((java.util.Map<?,?>)read.invoke(null,context)).isEmpty());
+        } finally {target.deleteSharedPreferences(prefs);}
+    }
+
     // Dedicated debug-only UI host avoids production activation, notifications and
     // any startup worker competing with the synthetic window. The original app
     // activation flow is unchanged, and the host is absent from the release APK.
