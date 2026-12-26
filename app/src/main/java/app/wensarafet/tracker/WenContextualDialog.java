@@ -6,7 +6,12 @@ import android.animation.ValueAnimator;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
-import android.graphics.Path;
+import android.graphics.RuntimeShader;
+import android.graphics.RenderEffect;
+import android.graphics.Shader;
+import android.view.MotionEvent;
+import android.graphics.Outline;
+import android.view.ViewOutlineProvider;
 import android.graphics.RectF;
 import android.graphics.drawable.ColorDrawable;
 import android.os.Build;
@@ -20,6 +25,10 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import androidx.dynamicanimation.animation.FloatValueHolder;
+import androidx.dynamicanimation.animation.SpringAnimation;
+import androidx.dynamicanimation.animation.SpringForce;
+
 /** Shared-origin compact glass panel. Only the transient bridge deforms; the settled panel is clean. */
 final class WenContextualDialog {
     private final Activity activity;
@@ -30,11 +39,15 @@ final class WenContextualDialog {
     private final ScrollView content;
     private final View footer;
     private final TextView title;
-    private ValueAnimator animator;
+    private SpringAnimation animator;
     private float progress=0f,originX,originY,scaleX=.90f,scaleY=.90f;
     private final RectF anchor=new RectF();
     private boolean ready,closing,hasAnchor;
     private int targetX,targetY;
+    private View blurredContent;
+    private View initialAction, hoveredAction;
+    private boolean slidingActions;
+    private final int[] actionLocation = new int[2];
     WenContextualDialog(Activity activity,View source,ScrollView content){
         this(activity,source,"تفاصيل العملية",content,null);
     }
@@ -42,6 +55,53 @@ final class WenContextualDialog {
         this.activity=activity;this.source=source;this.content=content;this.footer=footer;
         dialog=new Dialog(activity){
             @Override public void onBackPressed(){WenContextualDialog.this.close(null);}
+
+            @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                return routeActionSlide(event) || super.dispatchTouchEvent(event);
+            }
+
+            private boolean routeActionSlide(MotionEvent event) {
+                int action = event.getActionMasked();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    initialAction = actionAt(event.getRawX(), event.getRawY());
+                    return false;
+                }
+                if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_DOWN) {
+                    boolean consumed = slidingActions;
+                    clearActionSlide();
+                    return consumed;
+                }
+                if (initialAction == null) return false;
+                if (action == MotionEvent.ACTION_MOVE) {
+                    View next = actionAt(event.getRawX(), event.getRawY());
+                    long held = event.getEventTime() - event.getDownTime();
+                    if (!slidingActions && next != null && next != initialAction && held >= 300) {
+                        MotionEvent cancel = MotionEvent.obtain(event);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        super.dispatchTouchEvent(cancel);
+                        cancel.recycle();
+                        slidingActions = true;
+                    }
+                    if (slidingActions && hoveredAction != next) {
+                        if (hoveredAction != null) hoveredAction.setPressed(false);
+                        hoveredAction = next;
+                        if (next != null) next.setPressed(true);
+                    }
+                    if (slidingActions && next != null) {
+                        next.drawableHotspotChanged(event.getRawX() - actionLocation[0],
+                                event.getRawY() - actionLocation[1]);
+                    }
+                    return slidingActions;
+                }
+                if (action == MotionEvent.ACTION_UP) {
+                    boolean consumed = slidingActions;
+                    View selected = consumed ? actionAt(event.getRawX(), event.getRawY()) : null;
+                    clearActionSlide();
+                    if (selected != null) selected.performClick();
+                    return consumed;
+                }
+                return slidingActions;
+            }
         };
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setOnKeyListener((d,key,event)->{
@@ -51,7 +111,11 @@ final class WenContextualDialog {
         });
         root=new GlassRoot(activity);
         panel=Ui.column(activity);
-        panel.setBackground(Ui.glassListBackground(activity,24));
+        panel.setOutlineProvider(new ViewOutlineProvider() {
+            @Override public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), dp(22));
+            }
+        });
         panel.setClipToOutline(true);panel.setClickable(true);
         panel.setPadding(dp(12),dp(8),dp(12),dp(10));
         title=Ui.text(activity,heading,17,Ui.TEXT,true);
@@ -66,8 +130,13 @@ final class WenContextualDialog {
         root.addView(panel,new FrameLayout.LayoutParams(1,1,Gravity.TOP|Gravity.LEFT));
         root.setOnClickListener(v->close(null));
         dialog.setContentView(root);
+        dialog.getWindow().setWindowAnimations(0);
         dialog.setOnCancelListener(d->stopAnimation());
-        dialog.setOnDismissListener(d->stopAnimation());
+        dialog.setOnDismissListener(d -> {
+            stopAnimation();
+            clearActionSlide();
+            clearBlur();
+        });
     }
     private int dp(int value){return Ui.dp(activity,value);}
     private boolean motionEnabled(){
@@ -83,21 +152,30 @@ final class WenContextualDialog {
         // Native cross-window background blur when hardware/system allows. A dim fallback
         // remains readable on unsupported GPUs or reduced-power settings.
         WindowManager wm=activity.getSystemService(WindowManager.class);
+        boolean windowBlur = false;
         try{
             if(wm!=null&&wm.isCrossWindowBlurEnabled()&&motionEnabled()){
                 WindowManager.LayoutParams a=w.getAttributes();
                 a.flags|=WindowManager.LayoutParams.FLAG_BLUR_BEHIND;
                 a.setBlurBehindRadius(dp(15));w.setAttributes(a);
+                windowBlur = true;
             }
         }catch(RuntimeException unsupported){/* Keep the dim fallback. */}
+        if (!windowBlur && motionEnabled()) {
+            View hostContent = activity.findViewById(android.R.id.content);
+            if (hostContent != null && hostContent.isHardwareAccelerated()) {
+                hostContent.setRenderEffect(RenderEffect.createBlurEffect(dp(13), dp(13), Shader.TileMode.CLAMP));
+                blurredContent = hostContent;
+            }
+        }
         WenTouchRipple.bindWindow(content);
         if(footer!=null)WenTouchRipple.bindWindow(footer);
         Runnable position=()->{
             if(!dialog.isShowing()||closing)return;
             int rw=root.getWidth(),rh=root.getHeight();
             if(rw<=0||rh<=0)return;
-            int width=Math.max(1,Math.min(dp(390),rw-dp(28)));
-            int maxHeight=Math.max(1,Math.min(dp(570),rh-dp(30)));
+            int width=Math.max(1,Math.min(dp(340),rw-dp(28)));
+            int maxHeight=Math.max(1,Math.min(dp(490),rh-dp(30)));
             int inner=Math.max(1,width-panel.getPaddingLeft()-panel.getPaddingRight());
             int exact=View.MeasureSpec.makeMeasureSpec(inner,View.MeasureSpec.EXACTLY);
             int free=View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED);
@@ -142,58 +220,158 @@ final class WenContextualDialog {
         if(Build.VERSION.SDK_INT>=34)w.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,new Gesture());
         else if(Build.VERSION.SDK_INT>=33)w.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->close(null));
     }
+    private View actionAt(float x, float y) {
+        if (!(footer instanceof LinearLayout) || !ready || closing || progress < .96f) return null;
+        LinearLayout actions = (LinearLayout) footer;
+        for (int i = 0; i < actions.getChildCount(); i++) {
+            View child = actions.getChildAt(i);
+            if (!child.isShown() || !child.isEnabled() || !child.isClickable()) continue;
+            child.getLocationOnScreen(actionLocation);
+            if (x >= actionLocation[0] && x < actionLocation[0] + child.getWidth()
+                    && y >= actionLocation[1] && y < actionLocation[1] + child.getHeight()) return child;
+        }
+        return null;
+    }
+
+    private void clearBlur() {
+        if (blurredContent == null) return;
+        blurredContent.setRenderEffect(null);
+        blurredContent = null;
+    }
+
+    private void clearActionSlide() {
+        if (hoveredAction != null) hoveredAction.setPressed(false);
+        hoveredAction = null;
+        initialAction = null;
+        slidingActions = false;
+    }
+
     private static int clamp(int value,int min,int max){return Math.max(min,Math.min(Math.max(min,max),value));}
     private void apply(float value){
         progress=value;
         float v=Math.max(0f,Math.min(1f,value));
         panel.setScaleX(scaleX+(1f-scaleX)*value);panel.setScaleY(scaleY+(1f-scaleY)*value);
         panel.setTranslationX(originX*(1f-v));panel.setTranslationY(originY*(1f-v));
-        panel.setAlpha(Math.min(1f,v*2.8f));
-        root.setBackgroundColor(Color.argb((int)(80*v),0,0,0));root.invalidate();
+        panel.setAlpha(Math.min(1f,Math.max(0f,(v-.24f)*2.2f)));
+        root.setBackgroundColor(Color.argb((int)(105*v),0,0,0));root.invalidate();
     }
     private void stopAnimation(){
-        if(animator!=null){animator.removeAllListeners();animator.cancel();animator=null;}
+        SpringAnimation running = animator;
+        animator = null;
+        if (running != null) running.cancel();
     }
     private void animate(float target,Runnable done){
         stopAnimation();
         if(!ready||!motionEnabled()){apply(target);if(done!=null)done.run();return;}
-        animator=ValueAnimator.ofFloat(progress,target);
-        animator.setDuration(Math.max(90,(long)(330*Math.abs(target-progress))));
-        animator.setInterpolator(t->WenLiquidPhysics.spring(t,420f,.68f,.33f));
-        animator.addUpdateListener(a->apply((float)a.getAnimatedValue()));
-        if(done!=null)animator.addListener(new android.animation.AnimatorListenerAdapter(){@Override public void onAnimationEnd(android.animation.Animator a){done.run();}});
-        animator.start();
+        SpringAnimation running = new SpringAnimation(new FloatValueHolder(progress));
+        animator = running;
+        running.setMinimumVisibleChange(.002f);
+        running.setSpring(new SpringForce(target)
+                .setStiffness(450f).setDampingRatio(.78f));
+        running.addUpdateListener((animation, value, velocity) -> {
+            if (animator == running) apply(Math.max(0f, Math.min(1.06f, value)));
+        });
+        running.addEndListener((animation, canceled, value, velocity) -> {
+            if (animator != running || canceled) return;
+            animator = null;
+            apply(target);
+            if (done != null) done.run();
+        });
+        running.start();
     }
     void close(Runnable after){
         if(closing)return;closing=true;
-        animate(0f,()->{dialog.dismiss();if(after!=null)after.run();});
+        animate(0f, () -> {
+            clearBlur();
+            dialog.dismiss();
+            if (after != null) after.run();
+        });
     }
-    /** A soft, short-lived liquid neck between the anchor and moving panel.
-     * It is drawn behind the panel, and fades to ZERO before the final state.
-     * No side lobes/duplicate element survive once the popup is open. */
+    // The surface and its connector share one signed-distance boundary.
+    static final String POPUP_SDF =
+            "uniform float4 panel; uniform float2 source; uniform float radius; " +
+            "uniform float bridge; uniform float density; uniform float opacity; " +
+            "layout(color) uniform half4 tone; " +
+            "float rounded(float2 p, float2 h, float r) {" +
+            "  float2 q = abs(p) - h + r;" +
+            "  return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;" +
+            "} " +
+            "float smoothUnion(float a, float b, float k) {" +
+            "  float gap = max(k - abs(a - b), 0.0) / k;" +
+            "  return min(a, b) - k * gap * gap * 0.25;" +
+            "} " +
+            "half4 main(float2 p) {" +
+            "  float2 offset = p - panel.xy;" +
+            "  float d = rounded(offset, panel.zw, radius);" +
+            "  if (bridge > 0.01) {" +
+            "    float2 delta = panel.xy - source;" +
+            "    float t = clamp(dot(p-source,delta) / max(dot(delta,delta),1.0),0.0,1.0);" +
+            "    float neck = length(p-source-t*delta) - 5.0*density*bridge;" +
+            "    d = smoothUnion(d, neck, max(0.1, 12.0*density*bridge));" +
+            "  }" +
+            "  float edge = 1.0 - smoothstep(-0.65*density, 0.65*density,d);" +
+            "  float rim = smoothstep(-2.0*density, 0.0,d);" +
+            "  float topside = 1.0 - clamp((offset.y / max(panel.w,1.0)+1.0)*0.5,0.0,1.0);" +
+            "  half3 color = mix(tone.rgb, half3(1.0), half(rim*(0.12+0.25*topside)));" +
+            "  half a = half(edge*opacity);" +
+            "  return half4(color*a,a);" +
+            "}";
+
     private final class GlassRoot extends FrameLayout {
-        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Path bridge=new Path();
-        GlassRoot(Activity host){super(host);setWillNotDraw(false);}
-        @Override protected void onDraw(Canvas canvas){
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF bounds = new RectF();
+        private RuntimeShader shader;
+        private boolean shaderUnavailable;
+
+        GlassRoot(Activity host) {
+            super(host);
+            setWillNotDraw(false);
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
             super.onDraw(canvas);
-            float v=Math.max(0f,Math.min(1f,progress));
-            if(!ready||!hasAnchor||v<=.015f||v>=.82f)return;
-            float sx=anchor.centerX(),sy=anchor.centerY();
-            float ex=targetX+panel.getWidth()/2f+panel.getTranslationX();
-            float ey=targetY+panel.getHeight()/2f+panel.getTranslationY();
-            float dx=ex-sx,dy=ey-sy,length=(float)Math.hypot(dx,dy);
-            if(length<dp(3))return;
-            float nx=-dy/length,ny=dx/length;
-            float w=Math.min(dp(19),Math.min(anchor.width(),anchor.height())*.30f);
-            float neck=w*(1f-.7f*v),cap=w*(.7f+.3f*v);
-            float fade=(float)Math.sin(Math.PI*Math.min(1f,v/.82f));
-            bridge.reset();bridge.moveTo(sx+nx*cap,sy+ny*cap);
-            bridge.cubicTo(sx+dx*.36f+nx*neck,sy+dy*.36f+ny*neck,ex-dx*.36f+nx*neck,ey-dy*.36f+ny*neck,ex+nx*w,ey+ny*w);
-            bridge.lineTo(ex-nx*w,ey-ny*w);
-            bridge.cubicTo(ex-dx*.36f-nx*neck,ey-dy*.36f-ny*neck,sx+dx*.36f-nx*neck,sy+dy*.36f-ny*neck,sx-nx*cap,sy-ny*cap);bridge.close();
-            paint.setStyle(Paint.Style.FILL);paint.setColor(Ui.SURFACE);paint.setAlpha((int)(130*fade));canvas.drawPath(bridge,paint);
-            paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(dp(1));paint.setColor(Color.WHITE);paint.setAlpha((int)(65*fade));canvas.drawPath(bridge,paint);
+            if (!ready || progress <= 0f || panel.getWidth() <= 1) return;
+            float normalized = Math.min(1f, progress);
+            float density = getResources().getDisplayMetrics().density;
+            float cx = panel.getX() + panel.getWidth() * .5f;
+            float cy = panel.getY() + panel.getHeight() * .5f;
+            float halfWidth = panel.getWidth() * panel.getScaleX() * .5f;
+            float halfHeight = panel.getHeight() * panel.getScaleY() * .5f;
+            float radius = Math.min(dp(22), Math.min(halfWidth, halfHeight));
+            float neck = hasAnchor && normalized < .80f
+                    ? (float) Math.sin(Math.PI * normalized / .80f) : 0f;
+            float alpha = Math.min(1f, normalized * 4f) * .97f;
+            int tone = Ui.SURFACE | 0xff000000;
+            bounds.set(cx-halfWidth, cy-halfHeight, cx+halfWidth, cy+halfHeight);
+            if (canvas.isHardwareAccelerated() && !shaderUnavailable) {
+                try {
+                    if (shader == null) shader = new RuntimeShader(POPUP_SDF);
+                    shader.setFloatUniform("panel", cx, cy, halfWidth, halfHeight);
+                    shader.setFloatUniform("source", anchor.centerX(), anchor.centerY());
+                    shader.setFloatUniform("radius", radius);
+                    shader.setFloatUniform("bridge", neck);
+                    shader.setFloatUniform("density", density);
+                    shader.setFloatUniform("opacity", alpha);
+                    shader.setColorUniform("tone", tone);
+                    paint.setColor(Color.WHITE);
+                    paint.setShader(shader);
+                    float bleed = dp(18);
+                    canvas.drawRect(
+                            (neck > 0f ? Math.min(bounds.left, anchor.centerX()) : bounds.left) - bleed,
+                            (neck > 0f ? Math.min(bounds.top, anchor.centerY()) : bounds.top) - bleed,
+                            (neck > 0f ? Math.max(bounds.right, anchor.centerX()) : bounds.right) + bleed,
+                            (neck > 0f ? Math.max(bounds.bottom, anchor.centerY()) : bounds.bottom) + bleed,
+                            paint);
+                    paint.setShader(null);
+                    return;
+                } catch (RuntimeException unsupported) {
+                    paint.setShader(null);
+                    shaderUnavailable = true;
+                }
+            }
+            paint.setColor(tone);
+            paint.setAlpha(Math.round(alpha * 255));
+            canvas.drawRoundRect(bounds, radius, radius, paint);
         }
     }
     @android.annotation.TargetApi(34)

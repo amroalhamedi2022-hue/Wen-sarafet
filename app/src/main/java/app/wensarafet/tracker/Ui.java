@@ -410,7 +410,7 @@ public final class Ui {
         };
     }
 
-    private static int mix(int from, int to, float amountTo) {
+    static int mix(int from, int to, float amountTo) {
         float a = Math.max(0f, Math.min(1f, amountTo));
         int red = Math.round(Color.red(from) * (1f - a) + Color.red(to) * a);
         int green = Math.round(Color.green(from) * (1f - a) + Color.green(to) * a);

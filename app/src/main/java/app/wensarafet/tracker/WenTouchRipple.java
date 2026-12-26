@@ -183,42 +183,8 @@ final class WenTouchRipple {
         private float maxShiftX, maxShiftY, maxTiltDeg;
 
         private float touchX = .5f, touchY = .5f;
-        private float shock;
         private boolean pressed, checkedAtDown, animRunning;
         private long lastFrameNanos;
-        private int holdStep;
-        private ValueAnimator shockAnimation;
-
-        private final Runnable holdPulse = new Runnable() {
-            @Override public void run() {
-                if (!pressed || !view.isAttachedToWindow() || !view.hasWindowFocus()) return;
-                if (++holdStep <= 5) {
-                    WenLiquidFeedback.holdPulse(view, holdStep);
-                    view.postDelayed(this, 192L);
-                } else {
-                    // Optical/audio feedback only; NEVER calls performClick or confirms an action.
-                    WenLiquidFeedback.holdComplete(view);
-                    if (motionEnabled()) {
-                        if (shockAnimation != null) shockAnimation.cancel();
-                        shockAnimation = ValueAnimator.ofFloat(.01f, 1f);
-                        shockAnimation.setDuration(520L);
-                        shockAnimation.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
-                        shockAnimation.addUpdateListener(a -> {
-                            shock = (float) a.getAnimatedValue();
-                            applyOptics(Math.max(0f, Math.min(1f, curOpt)));
-                        });
-                        shockAnimation.addListener(new android.animation.AnimatorListenerAdapter() {
-                            @Override public void onAnimationEnd(android.animation.Animator a) {
-                                shock = 0f;
-                                applyOptics(Math.max(0f, Math.min(1f, curOpt)));
-                            }
-                        });
-                        shockAnimation.start();
-                    }
-                }
-            }
-        };
-
         FluidPress(View view) {
             this.view = view;
             this.density = view.getResources().getDisplayMetrics().density;
@@ -343,7 +309,7 @@ final class WenTouchRipple {
                 ((app.wensarafet.glass.WenFabBubbleDrawable) view.getBackground()).setPress(clampedOpt);
             }
             int w = view.getWidth(), h = view.getHeight();
-            boolean activeOptics = clampedOpt > .002f || shock > .001f;
+            boolean activeOptics = clampedOpt > .002f;
             if (activeOptics && !unsupported && view.isHardwareAccelerated()
                     && w > 1 && h > 1
                     && h <= Ui.dp(view.getContext(), 160)
@@ -358,7 +324,7 @@ final class WenTouchRipple {
                     water.setFloatUniform("size", (float) w, (float) h);
                     water.setFloatUniform("center", touchX, touchY);
                     water.setFloatUniform("amount", clampedOpt);
-                    water.setFloatUniform("shock", shock);
+                    water.setFloatUniform("shock", 0f);
                     water.setFloatUniform("fab", "wen_intro_fab".equals(view.getTag()) ? 1f : 0f);
                     water.setFloatUniform("dark", Ui.DARK ? 1f : 0f);
                     view.setRenderEffect(RenderEffect.createRuntimeShaderEffect(water, "src"));
@@ -508,17 +474,7 @@ final class WenTouchRipple {
             }
         }
 
-        private void cancelHold() {
-            view.removeCallbacks(holdPulse);
-            if (shockAnimation != null) {
-                shockAnimation.cancel();
-                shockAnimation = null;
-            }
-            shock = 0f;
-        }
-
         void reset() {
-            cancelHold();
             stopLoop();
             pressed = false;
             restoreTransforms();
@@ -546,16 +502,11 @@ final class WenTouchRipple {
             down = down && enabled;
             if (down == pressed) return false;
             pressed = down;
-            cancelHold();
             if (down) {
                 if (view instanceof android.widget.CompoundButton) {
                     checkedAtDown = ((android.widget.CompoundButton) view).isChecked();
                 } else if (!"wen_intro_fab".equals(view.getTag())) {
                     WenLiquidFeedback.tap(view);
-                }
-                if (view.isAttachedToWindow()) {
-                    holdStep = 0;
-                    view.postDelayed(holdPulse, 192L);
                 }
             } else if (view instanceof android.widget.CompoundButton) {
                 final boolean before = checkedAtDown;

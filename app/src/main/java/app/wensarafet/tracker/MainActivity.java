@@ -1372,12 +1372,12 @@ public final class MainActivity extends Activity {
         params.setMargins(Ui.dp(this,16), WenPremiumLayout.dp(this,5,3),
                 Ui.dp(this,16), WenPremiumLayout.dp(this,5,3));
         card.setLayoutParams(params);
-        card.setOnClickListener(v -> showAccountDetails(account));
+        card.setOnClickListener(v -> showAccountDetails(account,v));
         Ui.pressAnimation(card);
         return card;
     }
 
-    private void showAccountDetails(Models.Account account) {
+    private void showAccountDetails(Models.Account account, View anchor) {
         Models.Account current = db.getAccount(account.id);
         if (current == null) { Toast.makeText(this, "الحساب غير موجود", Toast.LENGTH_SHORT).show(); return; }
         LinearLayout content = Ui.column(this);
@@ -1400,10 +1400,11 @@ public final class MainActivity extends Activity {
         edit.setBackground(Ui.gradient(Ui.BRAND, Ui.SKY, 16, this));
         LinearLayout.LayoutParams editParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
         editParams.topMargin = Ui.dp(this, 14); content.addView(edit, editParams);
-        AlertDialog dialog = new WenTouchRipple.DialogBuilder(this).setTitle("تفاصيل الحساب")
-                .setView(content).setPositiveButton("إغلاق", null).create();
-        edit.setOnClickListener(v -> { dialog.dismiss(); showSetAccountBalanceDialog(current); });
-        showRippleDialog(dialog);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(content);
+        WenContextualDialog popup = new WenContextualDialog(this, anchor, "تفاصيل الحساب", scroll, null);
+        edit.setOnClickListener(v -> popup.close(() -> showSetAccountBalanceDialog(current)));
+        popup.show();
     }
 
     private void showSetAccountBalanceDialog(Models.Account account) {
@@ -1575,9 +1576,9 @@ public final class MainActivity extends Activity {
         // Keep all financial mutation methods untouched in the Safe Zone.
         String[] options = {"مصروف — اختيار تصنيف", "دخل — اختيار تصنيف",
                 FinanceRules.INCOME.equals(tx.type)?"تقسيم الدخل":"تقسيم المصروف", "تحويل بين حساباتي", "دَين", "سداد دين"};
-        showTransactionOptions(anchor,"تعديل العملية",options, which -> {
-            if (which == 0) showCategoryPicker(tx, FinanceRules.EXPENSE);
-            else if (which == 1) showCategoryPicker(tx, FinanceRules.INCOME);
+        showTransactionOptions(anchor,"تعديل العملية",options,true, which -> {
+            if (which == 0) showCategoryPicker(tx, FinanceRules.EXPENSE, anchor);
+            else if (which == 1) showCategoryPicker(tx, FinanceRules.INCOME, anchor);
             else if (which == 2) showSplitTransactionDialog(tx);
             else if (which == 3) showTransactionTransferDialog(tx);
             else if (which == 4) showDebtClassificationDialog(tx, FinanceRules.SPECIAL_DEBT);
@@ -1587,18 +1588,46 @@ public final class MainActivity extends Activity {
 
     /** Compact, theme-aware choices; every original action and its ordering is retained. */
     private void showTransactionOptions(View anchor,String title,String[] options,java.util.function.IntConsumer select){
-        LinearLayout choices=Ui.column(this);
-        ScrollView scroll=new ScrollView(this);scroll.addView(choices);
-        WenContextualDialog morph=new WenContextualDialog(this,anchor,title,scroll,null);
-        for(int i=0;i<options.length;i++){
-            final int which=i;
-            Button item=actionButton(options[i],false);
-            item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-            item.setTextSize(14);item.setTextColor(Ui.TEXT);
-            item.setPadding(Ui.dp(this,14),0,Ui.dp(this,14),0);
-            LinearLayout.LayoutParams row=new LinearLayout.LayoutParams(-1,Ui.dp(this,48));
-            row.setMargins(0,Ui.dp(this,3),0,Ui.dp(this,3));
-            choices.addView(item,row);
+        showTransactionOptions(anchor, title, options, false, select);
+    }
+
+    private void showTransactionOptions(View anchor, String title, String[] options,
+                                        boolean compactGrid, java.util.function.IntConsumer select) {
+        LinearLayout choices = Ui.column(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(choices);
+        WenContextualDialog morph = new WenContextualDialog(this, anchor, title, scroll, null);
+        boolean useGrid = compactGrid && getResources().getConfiguration().screenWidthDp >= 340
+                && getResources().getConfiguration().fontScale <= 1.2f;
+        LinearLayout line = choices;
+        for (int i = 0; i < options.length; i++) {
+            if (useGrid && i % 2 == 0) {
+                line = Ui.row(this);
+                choices.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            }
+            final int which = i;
+            Button item = new Button(this);
+            item.setText(options[i]);
+            item.setAllCaps(false);
+            item.setStateListAnimator(null);
+            item.setGravity((useGrid ? Gravity.CENTER_HORIZONTAL : Gravity.START) | Gravity.CENTER_VERTICAL);
+            item.setTextSize(15);
+            int fill = Ui.mix(Ui.SURFACE, Ui.TEXT, .08f) | 0xff000000;
+            int ink = Ui.TEXT | 0xff000000;
+            float light = Color.luminance(fill);
+            float textLight = Color.luminance(ink);
+            if ((Math.max(light, textLight) + .05f) / (Math.min(light, textLight) + .05f) < 4.5f) {
+                ink = light > .179f ? Color.BLACK : Color.WHITE;
+            }
+            item.setTextColor(ink);
+            item.setBackground(Ui.rounded(fill, 12, this));
+            item.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
+            item.setMinimumHeight(Ui.dp(this, 48));
+            LinearLayout.LayoutParams row = useGrid
+                    ? new LinearLayout.LayoutParams(0, -2, 1f) : new LinearLayout.LayoutParams(-1, -2);
+            int horizontalGap = useGrid ? Ui.dp(this, 2) : 0;
+            row.setMargins(horizontalGap, Ui.dp(this, 2), horizontalGap, Ui.dp(this, 2));
+            line.addView(item, row);
             item.setOnClickListener(v->morph.close(()->select.accept(which)));
         }
         morph.show();
@@ -1684,11 +1713,15 @@ public final class MainActivity extends Activity {
     }
 
     private void showCategoryPicker(Models.Transaction tx, String type) {
+        showCategoryPicker(tx, type, null);
+    }
+
+    private void showCategoryPicker(Models.Transaction tx, String type, View anchor) {
         List<Models.Category> categories = db.getCategories(type);
         String[] labels = new String[categories.size()];
         for (int i = 0; i < categories.size(); i++) labels[i] = categories.get(i).displayName();
         String title = FinanceRules.EXPENSE.equals(type) ? "اختر تصنيف المصروف" : "اختر تصنيف الدخل";
-        new WenTouchRipple.DialogBuilder(this).setTitle(title).setItems(labels, (d, which) -> {
+        showTransactionOptions(anchor, title, labels, which -> {
             Runnable save=()->{
                 try {
                     if(tx.specialKind != null && tx.type.equals(type))
@@ -1706,7 +1739,7 @@ public final class MainActivity extends Activity {
             else if(!warning.isEmpty())
                 warning+="لن يتغير المبلغ المدفوع أو المستلم من الحساب.";
             confirmOwnerChange(warning,save);
-        }).setNegativeButton("إلغاء", null).show();
+        });
     }
 
     private void confirmOwnerChange(String warning,Runnable save) {
@@ -3763,7 +3796,7 @@ public final class MainActivity extends Activity {
         labels.addView(Ui.text(this, account.name, 16, Ui.TEXT, true));
         labels.addView(Ui.text(this, Money.format(account.balanceMinor, account.currency), 12, Ui.MUTED, false));
         info.addView(labels, new LinearLayout.LayoutParams(0, Ui.dp(this, 50), 1));
-        info.setOnClickListener(v -> showAccountDetails(account));
+        info.setOnClickListener(v -> showAccountDetails(account,v));
         Ui.pressAnimation(info);
         card.addView(info);
 

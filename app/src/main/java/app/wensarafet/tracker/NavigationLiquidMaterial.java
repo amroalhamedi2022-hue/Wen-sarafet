@@ -89,9 +89,15 @@ public final class NavigationLiquidMaterial {
         "    float2 sampleCoord = clamp(center + (p / mag) * bendScale, float2(0.5), uResolution - float2(0.5));\n" +
         "    half4 c = src.eval(sampleCoord);\n" +
         "\n" +
+        // Composite a neutral plate below refracted glyphs. Without this alpha
+        // floor, bright scroll content remains visible even with a neutral source.
+        "    half plate = half(0.82 * uActive);\n" +
+        "    half shade = half(uIsDark > 0.5 ? 0.14 : 0.78);\n" +
+        "    half3 baseRgb = c.rgb + half3(shade * plate * (1.0 - c.a));\n" +
+        "    half baseAlpha = c.a + (1.0 - c.a) * plate;\n" +
         "    float fillA = (uIsDark > 0.5 ? 0.09 : 0.14) * uActive * (0.55 + 0.45 * edgeFactor);\n" +
-        "    half3 rgb = c.rgb * half(1.0 - fillA) + half3(half(fillA));\n" +
-        "    half alpha = c.a + (half(1.0) - c.a) * half(fillA);\n" +
+        "    half3 rgb = baseRgb * half(1.0 - fillA) + half3(half(fillA));\n" +
+        "    half alpha = baseAlpha + (half(1.0) - baseAlpha) * half(fillA);\n" +
         "\n" +
         "    float2 scaled = p / halfSize;\n" +
         "    float gLen = max(length(scaled), 0.0001);\n" +
@@ -132,7 +138,7 @@ public final class NavigationLiquidMaterial {
             glass.setEnableChromaticAberration(false);
             glass.setDispersionStrength(0f);
             glass.setAberrationIntensity(0f);
-            glass.setSaturation(100f);
+            glass.setSaturation(0f);
             glass.setEnableShadow(false);
             glass.setEnableEdgeHighlight(false);
             glass.setCornerRadius(999f);
@@ -346,7 +352,7 @@ public final class NavigationLiquidMaterial {
                             glass.setRefractionHeight((3.0f + 2.5f * s) * density);
                             glass.setDisplacementScale(4.0f + 4.0f * s);
                         }
-                        float maxAlpha = Ui.DARK ? .46f : .36f;
+                        float maxAlpha = Ui.DARK ? .12f : .10f;
                         glass.setAlpha(clampedActive * maxAlpha);
                         glass.setTranslationX(cx - lensX);
                         float gw = Math.max(1f, glass.getWidth());
@@ -578,13 +584,25 @@ public final class NavigationLiquidMaterial {
                 if (!(dock.getParent() instanceof View)) return;
                 // A sibling source keeps the dock and glyphs out of the capture entirely,
                 // avoiding recursive feedback even when the page translates during swipe.
-                View underlay = ((View) dock.getParent())
-                        .findViewWithTag(WenScreenVisualMotion.PRIMARY_SCROLL_TAG);
-                if (underlay == null) return;
-                glass.setBackdropSource(underlay);
-                glass.setTag(Boolean.TRUE);
-                android.util.Log.i("WenGlassProbe",
-                        "MIT_VIEW_GLASS_BACKDROP_BOUND source=primary-scroll");
+                // Sample only the dock material, never a live account icon.
+                // A dedicated sibling tile avoids capture of the glass view itself.
+                View plate = new View(dock.getContext());
+                plate.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+                plate.setBackground(Ui.glassChromeBackground(dock.getContext(), 18));
+                if (!(dock instanceof ViewGroup)) return;
+                ViewGroup group = (ViewGroup) dock;
+                if (group.getWidth() <= 0 || group.getHeight() <= 0) return;
+                plate.measure(View.MeasureSpec.makeMeasureSpec(group.getWidth(), View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(group.getHeight(), View.MeasureSpec.EXACTLY));
+                plate.layout(0, 0, group.getWidth(), group.getHeight());
+                try {
+                    glass.setBackdropSource(plate);
+                    glass.setTag(Boolean.TRUE);
+                    android.util.Log.i("WenGlassProbe",
+                            "MIT_VIEW_GLASS_BACKDROP_BOUND source=neutral-dock");
+                } catch (RuntimeException unsupported) {
+                    glass.setVisibility(View.INVISIBLE);
+                }
             });
             return true;
         } catch (RuntimeException | LinkageError unavailable) {

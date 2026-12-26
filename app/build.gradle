@@ -46,6 +46,7 @@ android {
 dependencies {
     // Android-only visual module: no repository access or finance logic.
     implementation project(":glass-engine")
+    implementation "androidx.dynamicanimation:dynamicanimation:1.0.0"
     // MIT-licensed native navigation optics; UI rendering only (no permissions).
     implementation "com.github.QWEA0:liquidglass:v2.0.11"
     // Android tests only: none of these dependencies enter the production APK.

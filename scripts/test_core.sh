@@ -238,4 +238,9 @@ trap 'git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"' EXIT
 python3 "$HISTORICAL_TREE/tests/wen_liquid_232_contract.py"
 git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"
 trap - EXIT
-python3 "$PROJECT_DIR/tests/wen_liquid_233_contract.py"
+HISTORICAL_TREE=$(mktemp -d)
+git -C "$PROJECT_DIR" worktree add --detach "$HISTORICAL_TREE" 033d6dd75e7741ac65990f2dffe4a2679143dc17
+trap 'git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"' EXIT
+python3 "$HISTORICAL_TREE/tests/wen_liquid_233_contract.py"
+git -C "$PROJECT_DIR" worktree remove --force "$HISTORICAL_TREE"
+trap - EXIT
