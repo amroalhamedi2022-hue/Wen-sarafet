@@ -3,7 +3,8 @@ package app.wensarafet.tracker;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
 import android.animation.ValueAnimator;
-import android.graphics.Path;
+import android.graphics.RuntimeShader;
+import android.graphics.RenderEffect;
 import android.os.PowerManager;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -18,7 +19,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 
-/** Foreground only: never replaces glass materials, touch handlers or business actions. */
+/** Press state only. Leave touch delegates, hit targets and actions intact. */
 final class WenTouchRipple {
     private WenTouchRipple() {}
     private static final java.util.WeakHashMap<View,Boolean> BOUND_WINDOWS=new java.util.WeakHashMap<>();
@@ -70,15 +71,87 @@ final class WenTouchRipple {
         private final Outline outline=new Outline();
         private final Rect rect=new Rect();
         private final RectF area=new RectF();
-        private final Path clip=new Path();
-        private final Path wave=new Path();
-        private final Path rim=new Path();
-        private final Path trace=new Path();
-        private final android.graphics.PathMeasure measure=new android.graphics.PathMeasure();
+        // The output alpha always comes from the original pixel, including
+        // antialiasing, cutouts and transparent icon padding. Never fill the hit box.
+        private static final String WATER =
+            "uniform shader src; uniform float2 size; uniform float amount; uniform float2 center;"+
+            "half4 main(float2 xy){"+
+            " half4 base=src.eval(xy); if(base.a<=0.0)return base;"+
+            " float2 uv=xy/size; float2 q=uv-center; float r=length(q);"+
+            " float dome=1.0-smoothstep(0.02,0.69,r);"+
+            " float wave=sin(11.0*r-amount*4.0)*dome;"+
+            " float2 sampleAt=clamp(xy-q*size*(0.12*dome+0.045*wave)*amount,float2(0.5),size-0.5);"+
+            " half4 wet=src.eval(sampleAt);"+
+            " float shine=1.0-smoothstep(0.0,0.14,abs(q.y+0.24+q.x*0.26+q.x*q.x*0.7));"+
+            " half3 rgb=mix(base.rgb,wet.rgb*(base.a/max(wet.a,half(0.001))),half(0.65*amount)*wet.a);"+
+            " float glint=(0.045+0.21*shine+0.085*wave)*amount*dome;"+
+            " return half4(clamp(rgb+half3(0.72,0.91,1.0)*half(glint)*base.a,half3(0.0),half3(base.a)),base.a);}";
+        private RuntimeShader water;
+        private static boolean unsupported;
+        private boolean installed,ownsScale;
+        private float lastX=1f,lastY=1f,shiftX,shiftY;
+        private boolean ownsShift;
+        private void compress(float t){
+            if(ownsShift&&(view.getTranslationX()!=shiftX||view.getTranslationY()!=shiftY))ownsShift=false;
+            if(ownsShift&&t==0f){
+                view.setTranslationX(0f);view.setTranslationY(0f);ownsShift=false;
+            }
+            if(ownsScale&&(view.getScaleX()!=lastX||view.getScaleY()!=lastY))ownsScale=false;
+            if(!ownsScale){
+                if(t==0f||view.getScaleX()!=1f||view.getScaleY()!=1f
+                        ||view.getHeight()>Ui.dp(view.getContext(),160)
+                        ||Math.abs(view.getPivotX()-view.getWidth()*.5f)>1f||Math.abs(view.getPivotY()-view.getHeight()*.5f)>1f
+                        ||view.getParent() instanceof View&&"wen_glass_tab_content".equals(((View)view.getParent()).getTag()))return;
+                ownsScale=true;
+                ownsShift=view.getTranslationX()==0f&&view.getTranslationY()==0f;
+            }
+            // Asymmetric compression keeps the control inside its resting bounds.
+            lastX=1f-.047f*t;lastY=1f-.065f*t;
+            view.setScaleX(lastX);view.setScaleY(lastY);
+            if(ownsShift){
+                // Keep the shift below the extra margin created by compression.
+                shiftX=(touchX-.5f)*(1f-lastX)*view.getWidth();
+                shiftY=(touchY-.36f)*(1f-lastY)*view.getHeight();
+                view.setTranslationX(shiftX);view.setTranslationY(shiftY);
+            }
+            if(t==0f)ownsScale=false;
+        }
+        private float touchX=.5f,touchY=.5f;
+        @Override public void setHotspot(float x,float y){
+            if(view.getWidth()>0&&view.getHeight()>0){
+                touchX=.5f+.46f*(Math.max(0f,Math.min(1f,x/view.getWidth()))-.5f);
+                touchY=.5f+.46f*(Math.max(0f,Math.min(1f,y/view.getHeight()))-.5f);
+            }
+        }
+        private void update(float value){
+            progress=value;
+            compress(value);
+            int w=view.getWidth(),h=view.getHeight();
+            if(value>0f&&!unsupported&&view.isHardwareAccelerated()&&w>1&&h>1
+                    &&h<=Ui.dp(view.getContext(),160)&&w*(long)h<=650000L){
+                try{
+                    if(water==null)water=new RuntimeShader(WATER);
+                    water.setFloatUniform("size",(float)w,(float)h);
+                    water.setFloatUniform("center",touchX,touchY);
+                    water.setFloatUniform("amount",value);
+                    view.setRenderEffect(RenderEffect.createRuntimeShaderEffect(water,"src"));
+                    installed=true;
+                }catch(RuntimeException unavailable){unsupported=true;}
+            }
+            if(installed&&(value<=0f||unsupported||!view.isAttachedToWindow())){
+                view.setRenderEffect(null);installed=false;water=null;
+            }
+            invalidateSelf();
+        }
+
         private ValueAnimator animation;
         private float progress;
         private boolean pressed;
-        FluidPress(View view){this.view=view;paint.setColor(Color.WHITE);}
+        FluidPress(View view){this.view=view;}
+        @Override public boolean setVisible(boolean visible,boolean restart){
+            if(!visible&&(pressed||progress!=0f||installed)){if(animation!=null)animation.cancel();pressed=false;update(0f);}
+            return super.setVisible(visible,restart);
+        }
         @Override public boolean isStateful(){return true;}
         @Override protected boolean onStateChange(int[] state){
             boolean down=false,enabled=false;
@@ -87,55 +160,38 @@ final class WenTouchRipple {
             if(animation!=null)animation.cancel();
             PowerManager power=view.getContext().getSystemService(PowerManager.class);
             if(!ValueAnimator.areAnimatorsEnabled()||(power!=null&&power.isPowerSaveMode())){
-                progress=down?.65f:0f;invalidateSelf();return true;
+                compress(0f);progress=down?.65f:0f;if(installed){view.setRenderEffect(null);installed=false;water=null;}invalidateSelf();return true;
             }
             animation=ValueAnimator.ofFloat(progress,down?1f:0f);
-            animation.setDuration(down?(view.isLongClickable()?android.view.ViewConfiguration.getLongPressTimeout():155):160);
-            animation.setInterpolator(new android.view.animation.PathInterpolator(.2f,.7f,.25f,1f));
-            animation.addUpdateListener(a->{progress=(float)a.getAnimatedValue();invalidateSelf();});animation.start();return true;
+            animation.setDuration(down?(view.isLongClickable()?Math.min(360,android.view.ViewConfiguration.getLongPressTimeout()):155):210);
+            animation.setInterpolator(down?new android.view.animation.PathInterpolator(.18f,.84f,.18f,1f)
+                    :new android.view.animation.PathInterpolator(.2f,.95f,.24f,1f));
+            animation.addUpdateListener(a->update((float)a.getAnimatedValue()));animation.start();return true;
         }
-        @Override public void jumpToCurrentState(){if(animation!=null)animation.cancel();progress=pressed?1f:0f;invalidateSelf();}
+        @Override public void jumpToCurrentState(){if(animation!=null)animation.cancel();update(pressed?1f:0f);}
 
         @Override public void draw(Canvas canvas){
-            if(progress<=0f)return;
-            Rect bounds=getBounds();
-            area.set(bounds);
-            float radius=Math.min(Ui.dp(view.getContext(),16),Math.min(bounds.width(),bounds.height())*.5f);
-            Drawable background=view.getBackground();
-            if(background!=null||view.getOutlineProvider()!=null){
-                outline.setEmpty();
-                try{
-                    if(view.getOutlineProvider()!=null)view.getOutlineProvider().getOutline(view,outline);
-                    if(outline.isEmpty()&&background!=null)background.getOutline(outline);
-                    if(outline.getRect(rect)&&!rect.isEmpty()){
-                        area.set(rect);float r=outline.getRadius();
-                        if(r>=0)radius=r;
-                    }
-                }catch(RuntimeException ignored){}
+            if(progress<=0f||installed)return;
+            // Software fallback: draw only inside a proven round rect. Unknown
+            // contours and transparent icons must never get a rectangular plate.
+            Drawable bg=view.getBackground();
+            if(bg==null||view.getOutlineProvider()==null)return;
+            outline.setEmpty();
+            view.getOutlineProvider().getOutline(view,outline);
+            if(!outline.getRect(rect)||rect.isEmpty()||!rect.intersect(getBounds()))return;
+            float radius=outline.getRadius();
+            if(radius<=0f){
+                if(!(bg instanceof android.graphics.drawable.ColorDrawable)
+                        ||Color.alpha(((android.graphics.drawable.ColorDrawable)bg).getColor())==0)return;
+                radius=Math.min(rect.width(),rect.height())*.5f;
             }
+            area.set(rect);
+            float inset=Math.max(1f,Math.min(area.width(),area.height())*.075f);
+            area.inset(inset,inset);
             if(area.isEmpty())return;
-            int save=canvas.save();clip.reset();clip.addRoundRect(area,radius,radius,Path.Direction.CW);canvas.clipPath(clip);
-            // A small cohesive liquid highlight; never expands beyond its owner's outline.
-            float y=area.bottom-area.height()*(.12f+.88f*progress);
-            float amplitude=Math.min(area.height()*.085f,Ui.dp(view.getContext(),5))*(1f-progress);
-            wave.reset();wave.moveTo(area.left,area.bottom);wave.lineTo(area.left,y);
-            wave.cubicTo(area.left+area.width()*.30f,y-amplitude,area.left+area.width()*.65f,y+amplitude,area.right,y-amplitude*.3f);
-            wave.lineTo(area.right,area.bottom);wave.close();
-            paint.setStyle(Paint.Style.FILL);paint.setShader(null);
-            paint.setColor(Ui.DARK?0x28FFFFFF:0x1A5879A4);
-            canvas.drawPath(wave,paint);
-            float stroke=Math.max(1f,view.getResources().getDisplayMetrics().density*1.25f);
-            area.inset(stroke,stroke);
-            if(!area.isEmpty()){
-                paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(stroke);
-                paint.setColor(Ui.DARK?0x99FFFFFF:0x806C84A8);
-                paint.setAlpha((int)(130*progress));
-                if(view.isLongClickable()){
-                    rim.reset();trace.reset();rim.addRoundRect(area,Math.max(0,radius-stroke),Math.max(0,radius-stroke),Path.Direction.CW);
-                    measure.setPath(rim,true);measure.getSegment(0,measure.getLength()*progress,trace,true);canvas.drawPath(trace,paint);
-                }else canvas.drawRoundRect(area,Math.max(0,radius-stroke),Math.max(0,radius-stroke),paint);
-            }
-            paint.setStyle(Paint.Style.FILL);paint.setAlpha(255);canvas.restoreToCount(save);
+            float r=Math.max(0f,radius-inset);
+            paint.setColor(Color.argb((int)(32*progress),112,198,235));
+            canvas.drawRoundRect(area,r,r,paint);
         }
         @Override public void setAlpha(int alpha){paint.setAlpha(alpha);invalidateSelf();}
         @Override public void setColorFilter(ColorFilter filter){paint.setColorFilter(filter);invalidateSelf();}

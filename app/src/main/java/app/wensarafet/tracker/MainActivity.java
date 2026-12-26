@@ -91,7 +91,7 @@ public final class MainActivity extends Activity {
 
     private View renderSwipePreview(int tab){
         if(buildingSwipePreview||db==null||lockScreenVisible||activationScreenVisible
-                ||subScreenVisible||addScreenVisible||!startupResolved
+                ||(subScreenVisible&&tab!=TAB_HOME)||addScreenVisible||!startupResolved
                 ||(AppLockManager.enabled(this)&&!authenticated))return null;
         int savedTab=currentTab;
         boolean savedTransactions=transactionsTab,savedAdd=addScreenVisible,
@@ -126,6 +126,7 @@ public final class MainActivity extends Activity {
         if(buildingSwipePreview){
             swipePreviewPage=next;next.setTag(Boolean.TRUE);return;
         }
+        subDrag.clear();
         syncSystemBack();
         WenTouchRipple.bindWindow(next);
         next.setTag(Boolean.TRUE); // Ui.animateScreen avoids a duplicate full-screen animation.
@@ -159,6 +160,11 @@ public final class MainActivity extends Activity {
         }
         screenHost.addView(next, match);
         activeScreen = next;
+        if(completedSubDrag&&currentTab==TAB_HOME&&!lockScreenVisible&&!activationScreenVisible){
+            if(previous!=null)screenHost.removeView(previous);
+            visualMotion.transition(screenHost,null,next,true,currentTab);
+            return;
+        }
         // Only the VIEW transition is replaced for opt-in Liquid designs.
         // If disabled or on a protected screen, the original path remains.
         if (visualMotion.transition(screenHost, previous, next,
@@ -175,7 +181,7 @@ public final class MainActivity extends Activity {
             return;
         }
         next.setAlpha(0f);
-        next.setTranslationX(Ui.dp(this, 18));
+        next.setTranslationX(Ui.dp(this, subScreenVisible?-32:18));
         next.animate().alpha(1f).translationX(0f).setDuration(280)
                 .setInterpolator(new android.view.animation.PathInterpolator(.2f, .8f, .2f, 1f)).start();
         if (previous != null) {
@@ -192,6 +198,7 @@ public final class MainActivity extends Activity {
     // Visual swipe dispatch is opt-in and never handles a financial action.
     // It routes only through the four ORIGINAL tab TextView click listeners.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        if(subDrag.touch(event))return true;
         if (visualMotion.interceptSwipe(event, screenHost, activeScreen,
                         startupResolved && db != null && !subScreenVisible
                                 && !addScreenVisible && !lockScreenVisible
@@ -316,6 +323,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onStop() {
+        subDrag.clear();
         super.onStop();
         backgroundAt = System.currentTimeMillis();
     }
@@ -436,6 +444,117 @@ public final class MainActivity extends Activity {
         })); showRippleDialog(dialog);
     }
 
+    // Visual-only preview. Only onBackPressed commits the existing route.
+    private final SubpageDrag subDrag=new SubpageDrag();
+    private final class SubpageDrag {
+        View page,under;
+        float x,y,dir,offset;
+        boolean candidate,dragging,finishing;
+        boolean allowed(){
+            return subScreenVisible&&!addScreenVisible&&startupResolved&&db!=null
+                    &&!activationScreenVisible&&!lockScreenVisible&&activeScreen!=null
+                    &&activeScreen.getWidth()>0&&android.animation.ValueAnimator.areAnimatorsEnabled()
+                    &&(!AppLockManager.enabled(MainActivity.this)||authenticated);
+        }
+        boolean begin(float direction){
+            if(!allowed()||finishing)return false;
+            if(page!=null)clear();
+            View current=activeScreen;
+            View home=renderSwipePreview(TAB_HOME);
+            if(home==null||current!=activeScreen)return false;
+            page=current;dir=direction;under=home;
+            page.animate().cancel();page.setAlpha(1f);page.setTranslationX(0);
+            under.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+            if(under instanceof ViewGroup)((ViewGroup)under).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            screenHost.addView(under,0,new FrameLayout.LayoutParams(-1,-1));
+            move(0);return true;
+        }
+        void move(float distance){
+            if(page==null||page!=activeScreen||finishing)return;
+            float width=Math.max(1,page.getWidth());
+            offset=Math.min(width,Math.max(0f,distance));
+            float p=offset/width;
+            page.setTranslationX(dir*offset);
+            under.setTranslationX(-dir*width*.075f*(1f-p));
+            under.setAlpha(.82f+.18f*p);
+        }
+        void clear(){
+            candidate=dragging=finishing=false;
+            if(page!=null){page.animate().cancel();page.setTranslationX(0);page=null;}
+            if(under!=null){screenHost.removeView(under);under=null;}
+            offset=0;
+        }
+        void finish(boolean commit){
+            if(page==null||finishing)return;
+            candidate=dragging=false;finishing=true;
+            View current=page;
+            long ms=commit?165:145;
+            android.view.animation.PathInterpolator ease=new android.view.animation.PathInterpolator(.18f,.82f,.26f,1f);
+            under.animate().alpha(commit?1f:.82f).translationX(commit?0:-dir*page.getWidth()*.075f)
+                    .setDuration(ms).setInterpolator(ease).start();
+            current.animate().translationX(commit?dir*page.getWidth():0).setDuration(ms).setInterpolator(ease)
+                    .withEndAction(()->{
+                        if(current!=page||current!=activeScreen)return;
+                        boolean go=commit&&allowed();
+                        clear();
+                        if(go){
+                            completedSubDrag=true;
+                            try{MainActivity.this.onBackPressed();}finally{completedSubDrag=false;}
+                        }
+                    }).start();
+        }
+        boolean touch(MotionEvent e){
+            if(finishing)return true;
+            int action=e.getActionMasked();
+            if(action==MotionEvent.ACTION_DOWN){
+                candidate=false;
+                if(!allowed()||page!=null)return false;
+                x=e.getX();y=e.getY();float w=activeScreen.getWidth();
+                dir=x<w*.5f?1f:-1f;
+                candidate=Math.min(x,w-x)<=Ui.dp(MainActivity.this,44)
+                        &&!horizontalControl(activeScreen,e.getRawX(),e.getRawY());
+                return false;
+            }
+            if(!candidate&&!dragging)return false;
+            if(e.getPointerCount()!=1||action==MotionEvent.ACTION_CANCEL){
+                boolean owned=dragging;candidate=false;if(owned)finish(false);return owned;
+            }
+            float dx=(e.getX()-x)*dir,dy=Math.abs(e.getY()-y);
+            if(action==MotionEvent.ACTION_MOVE){
+                if(!dragging){
+                    int slop=android.view.ViewConfiguration.get(MainActivity.this).getScaledTouchSlop();
+                    if(dy>slop&&dy>=dx||dx< -slop){candidate=false;return false;}
+                    if(dx<=slop||dx<=dy*1.45f)return false;
+                    if(!begin(dir)){candidate=false;return false;}
+                    MotionEvent cancel=MotionEvent.obtain(e);cancel.setAction(MotionEvent.ACTION_CANCEL);
+                    MainActivity.super.dispatchTouchEvent(cancel);cancel.recycle();
+                    dragging=true;
+                }
+                move(dx);return true;
+            }
+            if(action==MotionEvent.ACTION_UP){
+                candidate=false;
+                if(dragging){
+                    float threshold=Math.min(page.getWidth()*.31f,Ui.dp(MainActivity.this,135));
+                    finish(dx>=threshold||dx>Ui.dp(MainActivity.this,54)&&e.getEventTime()-e.getDownTime()<220);
+                    return true;
+                }
+            }
+            return dragging;
+        }
+        boolean horizontalControl(View v,float rawX,float rawY){
+            if(!v.isShown()||!v.getGlobalVisibleRect(hit)||!hit.contains((int)rawX,(int)rawY))return false;
+            if(v instanceof EditText||v instanceof SeekBar||v instanceof HorizontalScrollView
+                    ||v.canScrollHorizontally(1)||v.canScrollHorizontally(-1))return true;
+            if(v instanceof ViewGroup){
+                ViewGroup g=(ViewGroup)v;
+                for(int i=g.getChildCount()-1;i>=0;i--)if(horizontalControl(g.getChildAt(i),rawX,rawY))return true;
+            }
+            return false;
+        }
+        final android.graphics.Rect hit=new android.graphics.Rect();
+    }
+    private boolean completedSubDrag;
     private android.window.OnBackInvokedCallback systemBackCallback;
     private boolean systemBackRegistered;
     private void syncSystemBack(){
@@ -451,15 +570,24 @@ public final class MainActivity extends Activity {
     @android.annotation.TargetApi(34)
     private final class PredictiveBack implements android.window.OnBackAnimationCallback {
         private View target;
+        private boolean interactive;
+        private float startX;
         @Override public void onBackStarted(android.window.BackEvent event){
+            startX=event.getTouchX();
+            interactive=subDrag.begin(event.getSwipeEdge()==android.window.BackEvent.EDGE_LEFT?1f:-1f);
+            if(interactive)return;
             if(!lockScreenVisible&&!activationScreenVisible&&android.animation.ValueAnimator.areAnimatorsEnabled()){target=activeScreen;if(target!=null)target.animate().cancel();}
         }
         @Override public void onBackProgressed(android.window.BackEvent event){
+            if(interactive){
+                float travel=(event.getTouchX()-startX)*subDrag.dir;
+                subDrag.move(travel>0f?travel:event.getProgress()*Ui.dp(MainActivity.this,160));return;
+            }
             if(target!=null){float p=event.getProgress();target.setScaleX(1f-.055f*p);target.setScaleY(1f-.055f*p);target.setTranslationX((event.getSwipeEdge()==android.window.BackEvent.EDGE_LEFT?1:-1)*Ui.dp(MainActivity.this,25)*p);}
         }
         private void clear(){if(target!=null){target.animate().cancel();target.setScaleX(1f);target.setScaleY(1f);target.setTranslationX(0f);target=null;}}
-        @Override public void onBackCancelled(){if(target!=null){target.animate().scaleX(1f).scaleY(1f).translationX(0f).setDuration(140).start();target=null;}}
-        @Override public void onBackInvoked(){clear();MainActivity.this.onBackPressed();}
+        @Override public void onBackCancelled(){if(interactive){interactive=false;subDrag.finish(false);return;}if(target!=null){target.animate().scaleX(1f).scaleY(1f).translationX(0f).setDuration(140).start();target=null;}}
+        @Override public void onBackInvoked(){if(interactive){interactive=false;subDrag.finish(true);return;}clear();MainActivity.this.onBackPressed();}
     }
 
     private boolean monthPromptShowing;
