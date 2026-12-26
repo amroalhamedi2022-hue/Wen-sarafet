@@ -133,8 +133,15 @@ public final class Wen230InstrumentedTest {
                 d.setBounds(0,0,120,60);d.setState(new int[]{android.R.attr.state_enabled,android.R.attr.state_pressed});d.jumpToCurrentState();
                 Bitmap b=Bitmap.createBitmap(160,100,Bitmap.Config.ARGB_8888);Canvas c=new Canvas(b);c.translate(20,20);d.draw(c);
                 assertEquals(0,Color.alpha(b.getPixel(5,5)));assertEquals(0,Color.alpha(b.getPixel(145,90)));
-                assertTrue(Color.alpha(b.getPixel(80,50))>0);b.recycle();
+                // Even the center and rounded corners of the foreground must remain empty.
+                int[] pixels=new int[160*100];b.getPixels(pixels,0,160,0,0,160,100);
+                for(int pixel:pixels)assertEquals(0,Color.alpha(pixel));
+                b.recycle();
+                assertTrue(v.getScaleX()<=1f&&v.getScaleY()<=1f);
+                assertTrue(v.performLongClick());
                 d.setState(new int[]{android.R.attr.state_enabled});d.jumpToCurrentState();
+                assertEquals(1f,v.getScaleX(),.001f);assertEquals(1f,v.getScaleY(),.001f);
+                assertEquals(0f,v.getTranslationX(),.001f);assertEquals(0f,v.getTranslationY(),.001f);
                 assertTrue(v.performClick());assertEquals(1,clicks.get());
             }catch(Throwable t){failure.set(t);}
         });

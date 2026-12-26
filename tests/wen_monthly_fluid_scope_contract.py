@@ -7,6 +7,11 @@ def present(path):return (ROOT/path).read_text(encoding="utf-8")
 prefix="app/src/main/java/app/wensarafet/tracker/"
 allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenContextualDialog","NavigationLiquidMaterial")}
 allowed.add("app/src/main/AndroidManifest.xml")
+allowed.add(prefix+"Ui.java")
+# Only the press binding and its now-unused import may change in Ui.
+def before_press(source):
+    return source.split("public static void pressAnimation(View view)",1)[0].replace("import android.view.MotionEvent;\n","")
+assert before_press(present(prefix+"Ui.java"))==before_press(git("show",BASE+":"+prefix+"Ui.java"))
 allowed.update({"app/src/androidTest/java/app/wensarafet/tracker/Wen228InstrumentedTest.java","app/src/androidTest/java/app/wensarafet/tracker/Wen230InstrumentedTest.java"})
 allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("SplitRemainderInstrumentedTest","ThemeCatalogueInstrumentedTest","ReferenceThemesInstrumentedTest")})
 allowed.update({"app/src/debug/AndroidManifest.xml","app/src/debug/java/app/wensarafet/tracker/WenMotionTestHostActivity.java"})
