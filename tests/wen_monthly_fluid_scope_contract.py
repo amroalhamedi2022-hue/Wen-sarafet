@@ -20,7 +20,7 @@ allowed.add("glass-engine/src/main/java/app/wensarafet/glass/WenNavigationTrack.
 allowed.update("app/src/main/res/raw/wen_liquid_"+n+".wav" for n in ("tap","tab","confirm","switch_on","switch_off","fab_open","fab_close","hold_1","hold_2","hold_3","hold_4","hold_5"))
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
-assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 39").replace('versionName "2.2.9"','versionName "2.3.3"').replace('    implementation project(":glass-engine")\n', '    implementation project(":glass-engine")\n    implementation "androidx.dynamicanimation:dynamicanimation:1.0.0"\n')
+assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 40").replace('versionName "2.2.9"','versionName "2.3.4"').replace('    implementation project(":glass-engine")\n', '    implementation project(":glass-engine")\n    implementation "androidx.dynamicanimation:dynamicanimation:1.0.0"\n')
 import xml.etree.ElementTree as ET
 old=ET.fromstring(git("show",BASE+":app/src/main/AndroidManifest.xml"))
 new=ET.fromstring(present("app/src/main/AndroidManifest.xml"))
