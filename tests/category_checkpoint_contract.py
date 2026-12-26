@@ -37,7 +37,7 @@ for text in [
     "CategoryCheckpointRules.periodEnd(checkpoints,i,nowExclusive)",
     "categoryCheckpointExpenseTotal(category.categoryId,currency,",
     "db.getExpenseTransactionsByCategory(currency,",
-    "new AlertDialog.Builder(this)",
+    "new WenTouchRipple.DialogBuilder(this)",
     "الفترات القديمة — حتى تاريخ",
     "لن يتغير أي رصيد أو دين أو استهلاك الميزانية الشهرية",
 ]:

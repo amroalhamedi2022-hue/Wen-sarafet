@@ -15,7 +15,7 @@ assert 'if(oldAmount==newAmountMinor && oldNote.equals(cleanNote))' in db
 assert 'oldAmount!=expectedAmountMinor' in db
 assert 'writable.setTransactionSuccessful();' in db
 # User removed the menu entry intentionally; financial Safe Zone routine remains protected.
-menu=ui.split("private void showTransactionEditMenu(Models.Transaction tx)",1)[1].split(
+menu=ui.split("private void showTransactionEditMenu(Models.Transaction tx, View anchor)",1)[1].split(
     "private void showSimpleManualTransactionEditDialog(",1)[0]
 assert 'showSimpleManualTransactionEditDialog(tx)' not in menu
 assert 'تعديل المبلغ والملاحظة' not in menu

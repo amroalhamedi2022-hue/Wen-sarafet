@@ -2,20 +2,14 @@ package app.wensarafet.tracker;
 
 import android.content.Context;
 import android.content.SharedPreferences;
-import android.content.res.ColorStateList;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.widget.ArrayAdapter;
-import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
-import android.widget.SeekBar;
-import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -27,26 +21,6 @@ final class WenLiquidSettings {
         LinearLayout card=Ui.column(c);
         card.setPadding(Ui.dp(c,14),Ui.dp(c,12),Ui.dp(c,14),Ui.dp(c,12));
         card.setBackground(Ui.glassListBackground(c,20));
-        toggle(card,"الأصوات الزجاجية",WenLiquidFeedback.SOUND);
-        TextView volume=Ui.text(c,"مستوى الصوت: "+WenLiquidFeedback.volume(c)+"%",14,Ui.TEXT,true);
-        card.addView(volume);
-        SeekBar slider=new SeekBar(c);slider.setMax(100);slider.setProgress(WenLiquidFeedback.volume(c));
-        slider.setProgressTintList(ColorStateList.valueOf(Ui.BRAND));
-        slider.setContentDescription("مستوى أصوات اللمس");
-        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){
-            @Override public void onProgressChanged(SeekBar bar,int value,boolean fromUser){
-                volume.setText("مستوى الصوت: "+value+"%");
-                if(fromUser){prefs.edit().putInt(WenLiquidFeedback.VOLUME,value).apply();WenLiquidFeedback.settingsChanged(c);}
-            }
-            @Override public void onStartTrackingTouch(SeekBar bar){}
-            @Override public void onStopTrackingTouch(SeekBar bar){}
-        });
-        card.addView(slider,new LinearLayout.LayoutParams(-1,Ui.dp(c,48)));
-        toggle(card,"صوت الضغط",WenLiquidFeedback.TAP);
-        toggle(card,"صوت العدسة والتنقل",WenLiquidFeedback.NAV);
-        toggle(card,"صوت الضغط المطوّل",WenLiquidFeedback.HOLD);
-        toggle(card,"صوت زر الإضافة",WenLiquidFeedback.FAB);
-        toggle(card,"صوت مفاتيح التبديل",WenLiquidFeedback.SWITCH);
         toggle(card,"الاهتزاز اللمسي",WenLiquidFeedback.HAPTIC);
         RadioGroup group=new RadioGroup(c);group.setOrientation(RadioGroup.HORIZONTAL);
         String[] levels={"خفيف","متوسط","قوي"};
@@ -59,15 +33,7 @@ final class WenLiquidSettings {
             for(int i=0;i<g.getChildCount();i++)if(g.getChildAt(i).getId()==id)prefs.edit().putInt(WenLiquidFeedback.STRENGTH,i).apply();
         });
         card.addView(group);
-        Spinner picker=new Spinner(c);String[] sounds={"ضغط","انتقال العدسة","اكتمال الهولد","مفتاح تشغيل","مفتاح إيقاف","فتح الإضافة","إغلاق الإضافة","نبضة هولد 1","نبضة هولد 2","نبضة هولد 3","نبضة هولد 4","نبضة هولد 5"};
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(c,android.R.layout.simple_spinner_dropdown_item,sounds);picker.setAdapter(adapter);
-        picker.setContentDescription("اختيار صوت للتجربة");
-        LinearLayout row=Ui.row(c);row.addView(picker,new LinearLayout.LayoutParams(0,Ui.dp(c,48),1));
-        Button test=new Button(c);test.setText("استماع");test.setAllCaps(false);
-        test.setOnClickListener(v->WenLiquidFeedback.preview(v,picker.getSelectedItemPosition()));
-        row.addView(test,new LinearLayout.LayoutParams(Ui.dp(c,100),Ui.dp(c,48)));
-        card.addView(row);
-        card.addView(Ui.text(c,"أصوات اللمس مستقلة عن الإشعارات وتحترم الوضع الصامت.",12,Ui.MUTED,false));
+        card.addView(Ui.text(c,"صوت النقر الافتراضي للجهاز حسب إعدادات النظام.",12,Ui.MUTED,false));
         return card;
     }
     private static void toggle(LinearLayout parent,String title,String key){
@@ -79,7 +45,6 @@ final class WenLiquidSettings {
         sw.setChecked(WenLiquidFeedback.prefs(c).getBoolean(key,true));
         sw.setOnCheckedChangeListener((button,checked)->{
             WenLiquidFeedback.prefs(c).edit().putBoolean(key,checked).apply();
-            if(WenLiquidFeedback.SOUND.equals(key))WenLiquidFeedback.settingsChanged(c);
         });
         row.addView(sw,new LinearLayout.LayoutParams(Ui.dp(c,64),Ui.dp(c,48)));
         parent.addView(row,new LinearLayout.LayoutParams(-1,Ui.dp(c,48)));

@@ -89,8 +89,8 @@ assert "canvas.drawCircle(lensX, lensY, lensRadius, bubble);" in engine
 assert "canvas.drawRect(surface, ambient);" in engine
 assert "if (!lowPower && strong)" in engine
 assert "WenTouchRipple.bind(view)" in ui
-assert "if(base.a<=0.0)return base;" in press and "base.a);}" in press
-assert "@Override public void draw(Canvas canvas){}" in press, "Never paint a rectangular overlay"
+assert "if (base.a <= 0.001) return base;" in press and "half3(base.a)), base.a)" in press
+assert "@Override public void draw(Canvas canvas) {}" in press, "Never paint a rectangular overlay"
 assert "ValueAnimator.areAnimatorsEnabled()" in press and "power.isPowerSaveMode()" in press
 assert "WenFabBubbleDrawable(context, DARK)" in ui, "Restore circular original-Liquid FAB"
 assert "liquid ? 2 : 4" in ui and "liquid ? 125 : 300" in ui, "Fast staged Liquid entrances"

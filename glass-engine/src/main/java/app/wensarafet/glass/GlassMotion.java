@@ -29,10 +29,6 @@ public final class GlassMotion {
     private static final PathInterpolator COMPRESS = new PathInterpolator(.22f, .78f, .20f, 1f);
     private static final OvershootInterpolator RELEASE = new OvershootInterpolator(.76f);
     private static final OvershootInterpolator NAV_SPRING = new OvershootInterpolator(.40f);
-    // Navigation-only sandbox material. Keep production/fallback tracking unchanged.
-    private static final float LIQUID_FOLLOW = .90f;
-    private static final long LIQUID_RELEASE_MS = 265L;
-    private static final OvershootInterpolator LIQUID_RELEASE = new OvershootInterpolator(.24f);
 
     private GlassMotion() {}
 
@@ -176,16 +172,26 @@ public final class GlassMotion {
             morphAnimator.start();
         }
 
+        private float tabCenterX(int index) {
+            View item = index >= 0 && index < tabs.length ? tabs[index] : origin;
+            return item.getLeft() + item.getWidth() * .5f;
+        }
+
         private void returnToSelected() {
-            morphTo(0f, materialBridge != null ? LIQUID_RELEASE_MS : 190);
+            if (materialBridge != null) {
+                lens.animate().cancel();
+                materialBridge.releaseTo(tabCenterX(selected));
+                return;
+            }
+            morphTo(0f, 190);
             if (lens.getWidth()<=0) return;
             float target=selected>=0 && selected<tabs.length
                     ? tabs[selected].getLeft() : origin.getLeft();
             lens.animate().cancel();
             if (ValueAnimator.areAnimatorsEnabled() && !lowPower(origin.getContext())) {
                 lens.animate().translationX(target).scaleX(1f).scaleY(1f)
-                        .setDuration(materialBridge != null ? LIQUID_RELEASE_MS : 190)
-                        .setInterpolator(materialBridge != null ? LIQUID_RELEASE : NAV_SPRING)
+                        .setDuration(190)
+                        .setInterpolator(NAV_SPRING)
                         .setUpdateListener(animation -> invalidateLensPosition(track))
                         .start();
             } else {
@@ -200,31 +206,25 @@ public final class GlassMotion {
                     tapEligible=true;
                     downX=event.getX(); downY=event.getY();
                     lens.animate().cancel();
-                    // Repeated DOWNs after a same-tab release must start with
-                    // a fresh drag origin; never inherit old pull/velocity.
                     if (morphAnimator != null) {
                         morphAnimator.cancel();
                         morphAnimator = null;
                     }
                     if (materialBridge != null) {
-                        materialBridge.reset();
-                        materialProgress = 0f;
+                        // Delegate position, activation and stretch to the unified
+                        // spring bridge (smooth across rapid re-presses).
+                        materialBridge.beginGesture(
+                                view.getLeft() + event.getX(), tabCenterX(selected));
+                        return true;
                     }
-                    // Only the existing selected-tab pill receives optics on hold.
-                    // Never draw a second circle or enlarge the whole pill.
+                    // Fallback path when native material bridge is absent.
                     if (optic != null) {
                         optic.begin((View) view.getParent(),
                                 view.getLeft() + event.getX());
                         optic.progress(.02f);
                     }
                     morphTo(1f, 190);
-                    // Establish the native liquid drag anchor at DOWN, not at
-                    // the first MOVE, so hold/stretch has stable direction.
-                    if (materialBridge != null)
-                        materialBridge.follow(view.getLeft()+event.getX());
                     if (ValueAnimator.areAnimatorsEnabled() && !lowPower(view.getContext())) {
-                        // Press creates a compact rounded bubble; hold leaves it
-                        // inflated until release, with no repeating animator.
                         lens.animate().translationX(fingerLensX(view.getLeft()+event.getX()))
                                 .scaleX(1f).scaleY(1f).setDuration(160)
                                 .setInterpolator(COMPRESS)
@@ -243,28 +243,23 @@ public final class GlassMotion {
                         tapEligible=false;
                     if (!insideVertical(y)) {
                         // Hold the last optical position while the pointer is
-                        // temporarily out of bounds. Returning during MOVE made
-                        // the lens jump home and then forward if it re-entered.
-                        // Only the final UP/CANCEL decides whether to snap back.
+                        // temporarily out of bounds. Only final UP/CANCEL decides.
                         cancelled=true;
                         return true;
                     }
                     cancelled=false;
                     hovered=nearest(x);
+                    if (materialBridge != null) {
+                        materialBridge.follow(x);
+                        return true;
+                    }
                     if (optic != null) optic.move(x);
-                    if (materialBridge != null) materialBridge.follow(x);
                     float move=Math.abs(event.getX()-downX);
                     if (move>slop && lens.getWidth()>0) {
-                        // Slight one-sample viscous lag, bounded to the same
-                        // touch frame. No per-MOVE animator or idle choreographer.
-                        // UP pins the final tab, so selection never lags behind.
                         float destination=fingerLensX(x);
                         lens.animate().cancel();
-                        float follow = materialBridge == null ? .78f
-                                : (!ValueAnimator.areAnimatorsEnabled() || lowPower(view.getContext())
-                                    ? 1f : LIQUID_FOLLOW);
                         float fluidX = lens.getTranslationX()
-                                + (destination - lens.getTranslationX()) * follow;
+                                + (destination - lens.getTranslationX()) * .78f;
                         lens.setTranslationX(fluidX);
                         invalidateLensPosition(track);
                         if (ValueAnimator.areAnimatorsEnabled() && !lowPower(view.getContext())) {
@@ -443,6 +438,17 @@ public final class GlassMotion {
      * the selected pill; there is no intermediate trip to the former tab.
      */
     public static void finishNavigationLensHandoff(FrameLayout track, View lens) {
+        if (track instanceof WenNavigationTrack) {
+            WenNavigationTrack.GlassGestureBridge bridge =
+                    ((WenNavigationTrack) track).getGlassGestureBridge();
+            if (bridge != null) {
+                track.post(() -> {
+                    if (!lens.isAttachedToWindow() || lens.getWidth() <= 0) return;
+                    bridge.handoffSettle(lens.getX() + lens.getWidth() * .5f);
+                });
+                return;
+            }
+        }
         if (!(lens.getBackground() instanceof WenNavigationLensDrawable)) return;
         WenNavigationLensDrawable glass = (WenNavigationLensDrawable) lens.getBackground();
         if (!ValueAnimator.areAnimatorsEnabled() || lowPower(track.getContext())) {

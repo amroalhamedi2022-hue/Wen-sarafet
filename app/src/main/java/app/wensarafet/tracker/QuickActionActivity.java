@@ -200,7 +200,7 @@ public final class QuickActionActivity extends Activity {
             @Override public void afterTextChanged(Editable s){}
         });
         String title = "jawwal_friend".equals(action) ? "دفع لصديق" : "jawwal_merchant".equals(action) ? "دفع لتاجر" : "تحويل PalPay";
-        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(title).setView(form)
+        AlertDialog dialog = new WenTouchRipple.DialogBuilder(this).setTitle(title).setView(form)
                 .setNegativeButton("إلغاء", (d, w) -> finish()).setPositiveButton("فتح الهاتف", null).create();
         dialog.setOnCancelListener(d -> finish());
         dialog.setOnShowListener(x -> dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
@@ -246,7 +246,7 @@ public final class QuickActionActivity extends Activity {
                         "Phone picker option "+i+" unavailable: "+error.getClass().getSimpleName());
             }
         }
-        new AlertDialog.Builder(this)
+        new WenTouchRipple.DialogBuilder(this)
                 .setTitle("تعذّر فتح جهات الاتصال")
                 .setMessage("هذا الجهاز لا يوفّر حاليًا نافذة متوافقة لاختيار رقم من جهات الاتصال. افتح تطبيق جهات الاتصال أو فعّله ثم جرّب مرة ثانية، أو أدخل الرقم يدويًا. لا يحتاج وين صرفت إلى إذن قراءة كل الأسماء.")
                 .setPositiveButton("حسنًا",null)
@@ -351,11 +351,6 @@ public final class QuickActionActivity extends Activity {
         suggestionsHandler.postDelayed(pendingSuggestion,90L);
     }
 
-    @Override protected void onStop(){
-        WenLiquidFeedback.release();
-        super.onStop();
-    }
-
     @Override protected void onDestroy(){
         ++suggestionGeneration;
         suggestionsHandler.removeCallbacksAndMessages(null);
@@ -380,7 +375,7 @@ public final class QuickActionActivity extends Activity {
     }
 
     private void missingPin(String service) {
-        new AlertDialog.Builder(this).setTitle("PIN غير محفوظ")
+        new WenTouchRipple.DialogBuilder(this).setTitle("PIN غير محفوظ")
                 .setMessage("افتح إعدادات وين صرفت؟ واحفظ رمز " + service + " المكوّن من 4 أرقام أولًا.")
                 .setPositiveButton("فتح التطبيق", (d, w) -> { startActivity(new Intent(this, MainActivity.class)); finish(); })
                 .setNegativeButton("إلغاء", (d, w) -> finish()).setOnCancelListener(d -> finish()).show();

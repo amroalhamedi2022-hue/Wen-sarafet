@@ -6,10 +6,10 @@ android {
 
     defaultConfig {
         applicationId "app.wensarafet.tracker"
-        minSdk 34
+        minSdk 33
         targetSdk 35
-        versionCode 38
-        versionName "2.3.2"
+        versionCode 39
+        versionName "2.3.3"
         // Test APK only; the release applicationId, permissions and signing stay identical.
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
     }

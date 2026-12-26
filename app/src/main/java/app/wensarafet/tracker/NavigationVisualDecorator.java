@@ -70,10 +70,16 @@ public final class NavigationVisualDecorator {
         // floating dock owns the material; a second opaque tab plate would
         // conceal scrolling content and defeat native refraction.
         tabs.setBackground(null);
+        tabs.setClipChildren(false);
+        tabs.setClipToPadding(false);
+        int innerPad = Ui.dp(context, 5);
+        // Move the 5dp bar inset inside tabs so track spans the full 60dp dock.
+        // That gives track's AGSL RenderEffect 5dp breathing room on all sides
+        // so the 1.09x lens rim and subtle shadow are never clipped flat.
+        tabs.setPadding(innerPad, innerPad, innerPad, innerPad);
 
         nav.removeAllViews();
-        nav.setPadding(Ui.dp(context, 5), Ui.dp(context, 5),
-                Ui.dp(context, 5), Ui.dp(context, 5));
+        nav.setPadding(0, 0, 0, 0);
         String[] descriptions = new String[]{
                 "تبويب الرئيسية", "تبويب العمليات", "تبويب الديون", "تبويب التحليل"
         };
@@ -119,6 +125,8 @@ public final class NavigationVisualDecorator {
                 return false;
             }
         };
+        lens.setClipChildren(false);
+        lens.setClipToPadding(false);
         lens.setClickable(false);
         lens.setFocusable(false);
         lens.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
@@ -131,8 +139,9 @@ public final class NavigationVisualDecorator {
         // tested Android-only fallback instead of affecting tab navigation.
         boolean attached = !preview && NavigationLiquidMaterial.attach(lens, track);
         if (attached) {
-            // Keep a translucent neutral body even where the sampled page is empty.
-            lens.setBackground(new WenNavigationLensDrawable(context, true, false));
+            // Calm flat resting pill (body + thin rim) behind tab labels at rest;
+            // NavigationLiquidMaterial fades it out smoothly as the 1.15x lens activates.
+            lens.setBackground(new WenNavigationLensDrawable(context, true, true));
             track.setExternalGlassActive(true);
         }
         track.addView(tabs, new FrameLayout.LayoutParams(

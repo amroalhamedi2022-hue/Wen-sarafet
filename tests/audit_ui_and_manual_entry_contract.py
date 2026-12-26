@@ -10,7 +10,7 @@ assert "amount.addTextChangedListener(learningInputs)" not in manual
 assert "note.addTextChangedListener(learningInputs)" not in manual
 assert "category.setAdapter(adapter(labels))" in manual
 assert "db.addTransaction(" in manual
-menu=ui.split("private void showTransactionEditMenu(Models.Transaction tx)",1)[1].split(
+menu=ui.split("private void showTransactionEditMenu(Models.Transaction tx, View anchor)",1)[1].split(
     "private void showSimpleManualTransactionEditDialog(",1)[0]
 assert "showSimpleManualTransactionEditDialog(tx)" not in menu
 assert "تعديل المبلغ والملاحظة" not in menu

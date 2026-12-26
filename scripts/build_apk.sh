@@ -33,7 +33,7 @@ mkdir -p "$GENERATED_DIR" "$CLASSES_DIR" "$DEX_DIR" "$KEY_DIR"
   -I "$ANDROID_JAR" \
   --manifest "$PROJECT_DIR/app/src/main/AndroidManifest.xml" \
   --java "$GENERATED_DIR" \
-  --min-sdk-version 34 \
+  --min-sdk-version 33 \
   --target-sdk-version 35 \
   --version-code "$APP_VERSION_CODE" \
   --version-name "$APP_VERSION_NAME" \
