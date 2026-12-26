@@ -13,7 +13,10 @@ picker=[node for node in tree.iter() if node.attrib.get(ns+"id")=="@+id/widget_c
 assert len(picker)==0
 assert "android.permission.READ_CONTACTS" in manifest
 assert "enableSuggestions.setOnClickListener(v->requestPermissions(" in java
-assert "if(!hasContactPermission()||text.isEmpty()" in java
+assert "if(hasContactPermission()&&numberIndex==null)" in java
+assert "merged=readHistory(this)" in java
+assert "if(recipient!=null)rememberRecipient(recipient)" in java
+assert "new RecipientAdapter(results,text)" in java
 assert "Executors.newSingleThreadExecutor()" in java
 assert "suggestionsHandler.postDelayed(pendingSuggestion,90L)" in java
 assert "phone.hasFocus()" in java

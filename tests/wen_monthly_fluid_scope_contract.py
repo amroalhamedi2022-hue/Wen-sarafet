@@ -17,7 +17,7 @@ allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("Sp
 allowed.update({"app/src/debug/AndroidManifest.xml","app/src/debug/java/app/wensarafet/tracker/WenMotionTestHostActivity.java"})
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
-assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 36").replace('versionName "2.2.9"','versionName "2.3.0"')
+assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 37").replace('versionName "2.2.9"','versionName "2.3.1"')
 import xml.etree.ElementTree as ET
 old=ET.fromstring(git("show",BASE+":app/src/main/AndroidManifest.xml"))
 new=ET.fromstring(present("app/src/main/AndroidManifest.xml"))
