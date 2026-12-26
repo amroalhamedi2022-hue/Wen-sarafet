@@ -85,11 +85,11 @@ final class WenContextualDialog {
                     if (slidingActions && hoveredAction != next) {
                         if (hoveredAction != null) hoveredAction.setPressed(false);
                         hoveredAction = next;
-                        if (next != null) {
-                            next.drawableHotspotChanged(event.getRawX() - actionLocation[0],
-                                    event.getRawY() - actionLocation[1]);
-                            next.setPressed(true);
-                        }
+                        if (next != null) next.setPressed(true);
+                    }
+                    if (slidingActions && next != null) {
+                        next.drawableHotspotChanged(event.getRawX() - actionLocation[0],
+                                event.getRawY() - actionLocation[1]);
                     }
                     return slidingActions;
                 }

@@ -89,9 +89,15 @@ public final class NavigationLiquidMaterial {
         "    float2 sampleCoord = clamp(center + (p / mag) * bendScale, float2(0.5), uResolution - float2(0.5));\n" +
         "    half4 c = src.eval(sampleCoord);\n" +
         "\n" +
+        // Composite a neutral plate below refracted glyphs. Without this alpha
+        // floor, bright scroll content remains visible even with a neutral source.
+        "    half plate = half(0.82 * uActive);\n" +
+        "    half shade = half(uIsDark > 0.5 ? 0.14 : 0.78);\n" +
+        "    half3 baseRgb = c.rgb + half3(shade * plate * (1.0 - c.a));\n" +
+        "    half baseAlpha = c.a + (1.0 - c.a) * plate;\n" +
         "    float fillA = (uIsDark > 0.5 ? 0.09 : 0.14) * uActive * (0.55 + 0.45 * edgeFactor);\n" +
-        "    half3 rgb = c.rgb * half(1.0 - fillA) + half3(half(fillA));\n" +
-        "    half alpha = c.a + (half(1.0) - c.a) * half(fillA);\n" +
+        "    half3 rgb = baseRgb * half(1.0 - fillA) + half3(half(fillA));\n" +
+        "    half alpha = baseAlpha + (half(1.0) - baseAlpha) * half(fillA);\n" +
         "\n" +
         "    float2 scaled = p / halfSize;\n" +
         "    float gLen = max(length(scaled), 0.0001);\n" +

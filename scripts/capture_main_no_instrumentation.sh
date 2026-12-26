@@ -99,7 +99,7 @@ capture() {
     # four-tab MainActivity after the live backdrop has been attached.
     local ready=0
     for attempt in $(seq 1 30); do
-      if grep -Eq "MIT_VIEW_GLASS_BACKDROP_BOUND source=(primary-scroll|gold-scene)" \
+      if grep -Eq "MIT_VIEW_GLASS_BACKDROP_BOUND source=(neutral-dock|primary-scroll|gold-scene)" \
           "$SCREEN_DIR/live-renderer.log"; then
         ready=1
         break
