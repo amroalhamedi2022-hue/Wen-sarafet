@@ -14,7 +14,7 @@ menu=ui.split("private void showTransactionEditMenu(Models.Transaction tx, View 
     "private void showSimpleManualTransactionEditDialog(",1)[0]
 assert "showSimpleManualTransactionEditDialog(tx)" not in menu
 assert "تعديل المبلغ والملاحظة" not in menu
-assert "showCategoryPicker(tx, FinanceRules.EXPENSE)" in menu
+assert "showCategoryPicker(tx, FinanceRules.EXPENSE, anchor)" in menu
 history=ui.split("private void showAuditHistory()",1)[1].split("private void showCategoryManagement()",1)[0]
 assert "AuditPresentation.title(" in history
 assert "AuditPresentation.details(" in history

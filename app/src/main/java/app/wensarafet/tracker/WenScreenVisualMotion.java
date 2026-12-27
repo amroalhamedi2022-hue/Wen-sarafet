@@ -34,6 +34,7 @@ public final class WenScreenVisualMotion {
     private static final PathInterpolator SOFT = new PathInterpolator(.18f,.78f,.22f,1f);
     private static final PathInterpolator RELEASE = new PathInterpolator(.2f,.8f,.2f,1f);
     static final String PRIMARY_SCROLL_TAG = "wen_primary_scroll";
+    static final String PRIMARY_DOCK_TAG = "wen_primary_dock";
     private static final int HOME = 0, LAST_TAB = 3;
     private final Context context;
     private TextView[] originalTabs;
@@ -53,11 +54,14 @@ public final class WenScreenVisualMotion {
     private int previewTarget=-1;
     private int dragDirection;
     private FrameLayout previewHost;
+    private View swipeDock;
+    private int dockBackgroundAlpha = 255;
     private boolean swallowGesture;
     private final android.graphics.RenderEffect[] blurCache=new android.graphics.RenderEffect[15];
     private static void clearOptics(View view){
         if(view==null)return;
         view.setRenderEffect(null);
+        view.setClipBounds(null);
         view.setTranslationX(0f);view.setTranslationY(0f);
         view.setScaleX(1f);view.setScaleY(1f);view.setAlpha(1f);
     }
@@ -73,6 +77,10 @@ public final class WenScreenVisualMotion {
             }
             view.setRenderEffect(blurCache[step]);
         }catch(RuntimeException ignored){view.setRenderEffect(null);}
+    }
+
+    private void blurSwipeContent(View screen, float progress) {
+        if (screen != null) blurBelow(screen.findViewWithTag(PRIMARY_SCROLL_TAG), progress);
     }
 
     public WenScreenVisualMotion(Context context) { this.context = context; }
@@ -214,6 +222,7 @@ public final class WenScreenVisualMotion {
         final int token=++visualGeneration;
         if(pageAnimator!=null){pageAnimator.cancel();pageAnimator=null;}
         discardPreview();
+        blurSwipeContent(previous, 0f);
         if(previous!=null){previous.animate().cancel();clearOptics(previous);}
         if(!targetPrimary&&!hasFabTransition()){committedProgress=0f;return false;}
         if (!animate()) {
@@ -264,7 +273,9 @@ public final class WenScreenVisualMotion {
         next.setVisibility(View.VISIBLE);next.setAlpha(1f);
         next.setTranslationX(-direction*width*(1f-initial));
         previous.setAlpha(1f);
-        blurBelow(previous,initial);
+        if (initial > 0f) pinSwipeDock(previous, next, width);
+        if (initial > 0f) blurSwipeContent(previous, initial);
+        else blurBelow(previous,initial);
         pageAnimator=ValueAnimator.ofFloat(initial,1f);
         pageAnimator.setDuration(Math.max(75L,(long)(280L*(1f-initial))));
         pageAnimator.setInterpolator(RELEASE);
@@ -272,11 +283,19 @@ public final class WenScreenVisualMotion {
             if(token!=visualGeneration)return;
             float p=(Float)a.getAnimatedValue();
             next.setTranslationX(-direction*width*(1f-p));
-            blurBelow(previous,p);
+            if (initial > 0f) {
+                blurSwipeContent(previous,p);
+                fadeSwipeDock(p);
+            } else blurBelow(previous,p);
         });
         pageAnimator.addListener(new AnimatorListenerAdapter(){
             @Override public void onAnimationEnd(Animator a){
-                if(token==visualGeneration)showImmediately(host,previous,next);
+                if(token==visualGeneration){
+                    next.setClipBounds(null);
+                    restoreSwipeDock();
+                    blurSwipeContent(previous, 0f);
+                    showImmediately(host,previous,next);
+                }
             }
         });
         pageAnimator.start();
@@ -303,13 +322,36 @@ public final class WenScreenVisualMotion {
     private void discardPreview(){
         if(previewPage!=null&&previewHost!=null)removeIfAttached(previewHost,previewPage);
         previewPage=null;previewHost=null;previewTarget=-1;
+        restoreSwipeDock();
+    }
+
+    private void fadeSwipeDock(float progress) {
+        if (swipeDock != null && swipeDock.getBackground() != null) {
+            float fade = .30f * (float) Math.sin(Math.PI * progress);
+            swipeDock.getBackground().setAlpha(Math.round(dockBackgroundAlpha * (1f - fade)));
+        }
+    }
+
+    private void pinSwipeDock(View screen, View incoming, int width) {
+        View dock = screen.findViewWithTag(PRIMARY_DOCK_TAG);
+        if (dock == null || dock.getBackground() == null || dock.getParent() != screen
+                || dock.getTop() <= 0) return;
+        swipeDock = dock;
+        dockBackgroundAlpha = dock.getBackground().getAlpha();
+        incoming.setClipBounds(new android.graphics.Rect(0, 0, width, dock.getTop()));
+    }
+
+    private void restoreSwipeDock() {
+        if (swipeDock != null && swipeDock.getBackground() != null)
+            swipeDock.getBackground().setAlpha(dockBackgroundAlpha);
+        swipeDock = null;
     }
 
     private void resetSwipe(View screen,boolean committed){
         if(dragging&&originalTabs!=null)
             NavigationVisualDecorator.endSwipe(originalTabs,swipeStartTab,swipeProgress,committed);
         tracking=false;dragging=false;swipeProgress=0f;
-        if(!committed){discardPreview();clearOptics(screen);}
+        if(!committed){discardPreview();clearOptics(screen);blurSwipeContent(screen,0f);}
     }
 
     private void settleCancelled(View screen,FrameLayout host){
@@ -326,11 +368,12 @@ public final class WenScreenVisualMotion {
             if(token!=visualGeneration)return;
             float p=(Float)a.getAnimatedValue();
             incoming.setTranslationX(-direction*host.getWidth()*(1f-p));
-            blurBelow(screen,p);
+            blurSwipeContent(screen,p);
+            fadeSwipeDock(p);
         });
         pageAnimator.addListener(new AnimatorListenerAdapter(){
             @Override public void onAnimationEnd(Animator a){
-                if(token==visualGeneration){discardPreview();clearOptics(screen);}
+                if(token==visualGeneration){discardPreview();clearOptics(screen);blurSwipeContent(screen,0f);}
             }
         });
         pageAnimator.start();
@@ -392,6 +435,7 @@ public final class WenScreenVisualMotion {
                                     previewPage.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
                                     previewPage.setTranslationX(-direction*host.getWidth());
                                     host.addView(previewPage,new FrameLayout.LayoutParams(-1,-1));
+                                    pinSwipeDock(screen, previewPage, host.getWidth());
                                 }
                             }catch(RuntimeException unavailable){discardPreview();previewTarget=target;}
                         }
@@ -401,7 +445,8 @@ public final class WenScreenVisualMotion {
                     swipeProgress=Math.max(0f,Math.min(1f,dx*dragDirection/Math.max(1f,host.getWidth())));
                     if(previewPage!=null){
                         previewPage.setTranslationX(-dragDirection*host.getWidth()*(1f-swipeProgress));
-                        blurBelow(screen,swipeProgress);
+                        blurSwipeContent(screen,swipeProgress);
+                        fadeSwipeDock(swipeProgress);
                     }
                     NavigationVisualDecorator.followSwipe(originalTabs,tab,tab+dragDirection,swipeProgress);
                     return true;
@@ -422,7 +467,7 @@ public final class WenScreenVisualMotion {
                     destination.performClick();
                     // A route that failed its auth/availability check must not
                     // leave a non-interactive preview covering the live page.
-                    if(previewPage!=null){discardPreview();clearOptics(screen);committedProgress=0f;}
+                    if(previewPage!=null){discardPreview();clearOptics(screen);blurSwipeContent(screen,0f);committedProgress=0f;}
                 }else{settleCancelled(screen,host);}
                 return true;
             default:return dragging;

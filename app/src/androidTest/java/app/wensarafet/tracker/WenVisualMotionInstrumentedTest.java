@@ -14,6 +14,7 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import androidx.test.core.app.ActivityScenario;
 import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.junit.Test;
@@ -63,6 +64,61 @@ public final class WenVisualMotionInstrumentedTest {
         FrameLayout view = new FrameLayout(context);
         view.layout(0, 0, 1080, 1920);
         return view;
+    }
+
+    @Test public void heldControlFollowsTheFingerAndCancelDoesNotClick() {
+        org.junit.Assume.assumeTrue(android.animation.ValueAnimator.areAnimatorsEnabled());
+        try (ActivityScenario<WenMotionTestHostActivity> scenario =
+                     ActivityScenario.launch(WenMotionTestHostActivity.class)) {
+            AtomicReference<TextView> control = new AtomicReference<>();
+            AtomicInteger clicks = new AtomicInteger();
+            scenario.onActivity(activity -> {
+                FrameLayout content = new FrameLayout(activity);
+                TextView button = new TextView(activity);
+                button.setText("Hold");
+                button.setOnClickListener(v -> clicks.incrementAndGet());
+                content.addView(button, new FrameLayout.LayoutParams(160, 100));
+                activity.setContentView(content);
+                WenTouchRipple.bindWindow(content);
+                control.set(button);
+            });
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+            long started = android.os.SystemClock.uptimeMillis();
+            scenario.onActivity(activity -> {
+                MotionEvent down = MotionEvent.obtain(started, started, MotionEvent.ACTION_DOWN, 80, 50, 0);
+                control.get().dispatchTouchEvent(down);
+                down.recycle();
+            });
+            android.os.SystemClock.sleep(350);
+            for (int direction : new int[]{1, -1}) {
+                scenario.onActivity(activity -> {
+                    TextView button = control.get();
+                    int[] location = new int[2];
+                    button.getLocationOnScreen(location);
+                    MotionEvent moved = MotionEvent.obtain(started, android.os.SystemClock.uptimeMillis(),
+                            MotionEvent.ACTION_MOVE, location[0] + 80 + direction * 66, location[1] + 50, 0);
+                    WenTouchRipple.followPointer(activity.getWindow().getDecorView(), moved);
+                    moved.recycle();
+                });
+                android.os.SystemClock.sleep(300);
+                scenario.onActivity(activity -> {
+                    assertTrue(direction * control.get().getRotationY() > 1f);
+                    assertEquals(0, clicks.get());
+                });
+            }
+            scenario.onActivity(activity -> {
+                MotionEvent cancel = MotionEvent.obtain(started, android.os.SystemClock.uptimeMillis(),
+                        MotionEvent.ACTION_CANCEL, 80, 50, 0);
+                control.get().dispatchTouchEvent(cancel);
+                cancel.recycle();
+            });
+            android.os.SystemClock.sleep(500);
+            scenario.onActivity(activity -> {
+                assertEquals(0, clicks.get());
+                assertEquals(1f, control.get().getScaleX(), .01f);
+                assertEquals(0f, control.get().getRotationY(), .1f);
+            });
+        }
     }
 
     @Test public void fabOpticalCrownHasFinitePressAndTransparentCircularBounds() {

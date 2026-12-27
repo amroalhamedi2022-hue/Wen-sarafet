@@ -168,6 +168,20 @@ public final class Wen230InstrumentedTest {
             assertNotNull(android.graphics.RenderEffect.createRuntimeShaderEffect(shader,"src"));
         }
     }
+    @Test public void contextualGlassSdfCompilesOnAndroid() {
+        android.graphics.RuntimeShader shader = new android.graphics.RuntimeShader(WenContextualDialog.POPUP_SDF);
+        shader.setFloatUniform("panel", 100f, 100f, 80f, 60f);
+        shader.setFloatUniform("source", 100f, 28f);
+        shader.setFloatUniform("radius", 18f);
+        shader.setFloatUniform("bridge", .55f);
+        shader.setFloatUniform("density", 1f);
+        shader.setFloatUniform("opacity", .97f);
+        shader.setColorUniform("tone", android.graphics.Color.DKGRAY);
+        android.graphics.Paint paint = new android.graphics.Paint();
+        paint.setShader(shader);
+        assertSame(shader, paint.getShader());
+    }
+
     @Test public void nativeClickAndHapticSettings(){
         final String file="liquid-test-"+UUID.randomUUID();
         Context context=new ContextWrapper(target){

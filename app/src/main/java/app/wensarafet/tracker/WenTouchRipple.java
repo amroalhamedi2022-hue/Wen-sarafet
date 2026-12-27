@@ -23,6 +23,19 @@ import android.widget.EditText;
  */
 final class WenTouchRipple {
     private WenTouchRipple() {}
+    private static final java.util.Set<FluidPress> ACTIVE_PRESSES =
+            new java.util.HashSet<>();
+
+    // Observe the pointer without taking ownership of clicks, scrolling or long clicks.
+    static void followPointer(View window, android.view.MotionEvent event) {
+        if (event.getActionMasked() != android.view.MotionEvent.ACTION_MOVE
+                || event.getPointerCount() != 1 || ACTIVE_PRESSES.isEmpty()) return;
+        for (FluidPress press : ACTIVE_PRESSES) {
+            if (press.view.getRootView() == window) {
+                press.followScreenPoint(event.getRawX(), event.getRawY());
+            }
+        }
+    }
     private static final java.util.WeakHashMap<View, Boolean> BOUND_WINDOWS = new java.util.WeakHashMap<>();
 
     /** Native dialog builder: preserves callbacks and platform layout, adds the same
@@ -183,42 +196,14 @@ final class WenTouchRipple {
         private float maxShiftX, maxShiftY, maxTiltDeg;
 
         private float touchX = .5f, touchY = .5f;
-        private float shock;
         private boolean pressed, checkedAtDown, animRunning;
+        private final int[] screenLocation = new int[2];
+
+        private void followScreenPoint(float rawX, float rawY) {
+            view.getLocationOnScreen(screenLocation);
+            setHotspot(rawX - screenLocation[0], rawY - screenLocation[1]);
+        }
         private long lastFrameNanos;
-        private int holdStep;
-        private ValueAnimator shockAnimation;
-
-        private final Runnable holdPulse = new Runnable() {
-            @Override public void run() {
-                if (!pressed || !view.isAttachedToWindow() || !view.hasWindowFocus()) return;
-                if (++holdStep <= 5) {
-                    WenLiquidFeedback.holdPulse(view, holdStep);
-                    view.postDelayed(this, 192L);
-                } else {
-                    // Optical/audio feedback only; NEVER calls performClick or confirms an action.
-                    WenLiquidFeedback.holdComplete(view);
-                    if (motionEnabled()) {
-                        if (shockAnimation != null) shockAnimation.cancel();
-                        shockAnimation = ValueAnimator.ofFloat(.01f, 1f);
-                        shockAnimation.setDuration(520L);
-                        shockAnimation.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
-                        shockAnimation.addUpdateListener(a -> {
-                            shock = (float) a.getAnimatedValue();
-                            applyOptics(Math.max(0f, Math.min(1f, curOpt)));
-                        });
-                        shockAnimation.addListener(new android.animation.AnimatorListenerAdapter() {
-                            @Override public void onAnimationEnd(android.animation.Animator a) {
-                                shock = 0f;
-                                applyOptics(Math.max(0f, Math.min(1f, curOpt)));
-                            }
-                        });
-                        shockAnimation.start();
-                    }
-                }
-            }
-        };
-
         FluidPress(View view) {
             this.view = view;
             this.density = view.getResources().getDisplayMetrics().density;
@@ -262,7 +247,7 @@ final class WenTouchRipple {
             float maxExpand = availX > 0f
                     ? Math.min(WenLiquidPhysics.PRESS_SCALE_X - 1f, (availX * 1.4f) / w)
                     : 0f;
-            pressScaleX = availX > 0f ? 1f + maxExpand : .962f;
+            pressScaleX = availX > 0f ? 1f + maxExpand : .925f;
             pressScaleY = h > Ui.dp(view.getContext(),160) ? .97f : WenLiquidPhysics.PRESS_SCALE_Y;
 
             // Finger-directed magnetic pull bounded cleanly within available visual slack.
@@ -271,7 +256,7 @@ final class WenTouchRipple {
             float slackX = Math.max(0f, availX * .72f - usedBulgePx) + (1f - Math.min(1f, pressScaleX)) * w * .5f;
             float slackY = (1f - pressScaleY) * h * .5f + availY * .65f;
             maxShiftX = Math.min(kitMaxPx, slackX);
-            maxShiftY = Math.min(kitMaxPx * .8f, slackY);
+            maxShiftY = Math.min(kitMaxPx * .9f, slackY);
 
             // In-place 3D tilt (zero layout jump): Kit's 6.5deg on compact buttons/icons,
             // scaled down gently on wider cards for clean perspective depth.
@@ -343,7 +328,7 @@ final class WenTouchRipple {
                 ((app.wensarafet.glass.WenFabBubbleDrawable) view.getBackground()).setPress(clampedOpt);
             }
             int w = view.getWidth(), h = view.getHeight();
-            boolean activeOptics = clampedOpt > .002f || shock > .001f;
+            boolean activeOptics = clampedOpt > .002f;
             if (activeOptics && !unsupported && view.isHardwareAccelerated()
                     && w > 1 && h > 1
                     && h <= Ui.dp(view.getContext(), 160)
@@ -358,7 +343,7 @@ final class WenTouchRipple {
                     water.setFloatUniform("size", (float) w, (float) h);
                     water.setFloatUniform("center", touchX, touchY);
                     water.setFloatUniform("amount", clampedOpt);
-                    water.setFloatUniform("shock", shock);
+                    water.setFloatUniform("shock", 0f);
                     water.setFloatUniform("fab", "wen_intro_fab".equals(view.getTag()) ? 1f : 0f);
                     water.setFloatUniform("dark", Ui.DARK ? 1f : 0f);
                     view.setRenderEffect(RenderEffect.createRuntimeShaderEffect(water, "src"));
@@ -415,8 +400,8 @@ final class WenTouchRipple {
             float nx = Math.max(-1f, Math.min(1f, (touchX - .5f) * 2f));
             float ny = Math.max(-1f, Math.min(1f, (touchY - .5f) * 2f));
 
-            float targetSX = pressed ? pressScaleX : 1f;
-            float targetSY = pressed ? pressScaleY : 1f;
+            float targetSX = pressed ? pressScaleX * (1f - .026f * Math.abs(ny)) : 1f;
+            float targetSY = pressed ? pressScaleY * (1f - .032f * Math.abs(nx)) : 1f;
             float targetTX = pressed ? nx * maxShiftX : 0f;
             float targetTY = pressed ? ny * maxShiftY : 0f;
             float targetRX = pressed ? -ny * maxTiltDeg : 0f;
@@ -508,18 +493,9 @@ final class WenTouchRipple {
             }
         }
 
-        private void cancelHold() {
-            view.removeCallbacks(holdPulse);
-            if (shockAnimation != null) {
-                shockAnimation.cancel();
-                shockAnimation = null;
-            }
-            shock = 0f;
-        }
-
         void reset() {
-            cancelHold();
             stopLoop();
+            ACTIVE_PRESSES.remove(this);
             pressed = false;
             restoreTransforms();
             if (view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable) {
@@ -546,16 +522,13 @@ final class WenTouchRipple {
             down = down && enabled;
             if (down == pressed) return false;
             pressed = down;
-            cancelHold();
+            if (down) ACTIVE_PRESSES.add(this);
+            else ACTIVE_PRESSES.remove(this);
             if (down) {
                 if (view instanceof android.widget.CompoundButton) {
                     checkedAtDown = ((android.widget.CompoundButton) view).isChecked();
                 } else if (!"wen_intro_fab".equals(view.getTag())) {
                     WenLiquidFeedback.tap(view);
-                }
-                if (view.isAttachedToWindow()) {
-                    holdStep = 0;
-                    view.postDelayed(holdPulse, 192L);
                 }
             } else if (view instanceof android.widget.CompoundButton) {
                 final boolean before = checkedAtDown;
