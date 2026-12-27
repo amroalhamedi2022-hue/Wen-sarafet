@@ -23,6 +23,19 @@ import android.widget.EditText;
  */
 final class WenTouchRipple {
     private WenTouchRipple() {}
+    private static final java.util.Set<FluidPress> ACTIVE_PRESSES =
+            new java.util.HashSet<>();
+
+    // Observe the pointer without taking ownership of clicks, scrolling or long clicks.
+    static void followPointer(View window, android.view.MotionEvent event) {
+        if (event.getActionMasked() != android.view.MotionEvent.ACTION_MOVE
+                || event.getPointerCount() != 1 || ACTIVE_PRESSES.isEmpty()) return;
+        for (FluidPress press : ACTIVE_PRESSES) {
+            if (press.view.getRootView() == window) {
+                press.followScreenPoint(event.getRawX(), event.getRawY());
+            }
+        }
+    }
     private static final java.util.WeakHashMap<View, Boolean> BOUND_WINDOWS = new java.util.WeakHashMap<>();
 
     /** Native dialog builder: preserves callbacks and platform layout, adds the same
@@ -184,6 +197,12 @@ final class WenTouchRipple {
 
         private float touchX = .5f, touchY = .5f;
         private boolean pressed, checkedAtDown, animRunning;
+        private final int[] screenLocation = new int[2];
+
+        private void followScreenPoint(float rawX, float rawY) {
+            view.getLocationOnScreen(screenLocation);
+            setHotspot(rawX - screenLocation[0], rawY - screenLocation[1]);
+        }
         private long lastFrameNanos;
         FluidPress(View view) {
             this.view = view;
@@ -228,7 +247,7 @@ final class WenTouchRipple {
             float maxExpand = availX > 0f
                     ? Math.min(WenLiquidPhysics.PRESS_SCALE_X - 1f, (availX * 1.4f) / w)
                     : 0f;
-            pressScaleX = availX > 0f ? 1f + maxExpand : .962f;
+            pressScaleX = availX > 0f ? 1f + maxExpand : .925f;
             pressScaleY = h > Ui.dp(view.getContext(),160) ? .97f : WenLiquidPhysics.PRESS_SCALE_Y;
 
             // Finger-directed magnetic pull bounded cleanly within available visual slack.
@@ -237,7 +256,7 @@ final class WenTouchRipple {
             float slackX = Math.max(0f, availX * .72f - usedBulgePx) + (1f - Math.min(1f, pressScaleX)) * w * .5f;
             float slackY = (1f - pressScaleY) * h * .5f + availY * .65f;
             maxShiftX = Math.min(kitMaxPx, slackX);
-            maxShiftY = Math.min(kitMaxPx * .8f, slackY);
+            maxShiftY = Math.min(kitMaxPx * .9f, slackY);
 
             // In-place 3D tilt (zero layout jump): Kit's 6.5deg on compact buttons/icons,
             // scaled down gently on wider cards for clean perspective depth.
@@ -381,8 +400,8 @@ final class WenTouchRipple {
             float nx = Math.max(-1f, Math.min(1f, (touchX - .5f) * 2f));
             float ny = Math.max(-1f, Math.min(1f, (touchY - .5f) * 2f));
 
-            float targetSX = pressed ? pressScaleX : 1f;
-            float targetSY = pressed ? pressScaleY : 1f;
+            float targetSX = pressed ? pressScaleX * (1f - .026f * Math.abs(ny)) : 1f;
+            float targetSY = pressed ? pressScaleY * (1f - .032f * Math.abs(nx)) : 1f;
             float targetTX = pressed ? nx * maxShiftX : 0f;
             float targetTY = pressed ? ny * maxShiftY : 0f;
             float targetRX = pressed ? -ny * maxTiltDeg : 0f;
@@ -476,6 +495,7 @@ final class WenTouchRipple {
 
         void reset() {
             stopLoop();
+            ACTIVE_PRESSES.remove(this);
             pressed = false;
             restoreTransforms();
             if (view.getBackground() instanceof app.wensarafet.glass.WenFabBubbleDrawable) {
@@ -502,6 +522,8 @@ final class WenTouchRipple {
             down = down && enabled;
             if (down == pressed) return false;
             pressed = down;
+            if (down) ACTIVE_PRESSES.add(this);
+            else ACTIVE_PRESSES.remove(this);
             if (down) {
                 if (view instanceof android.widget.CompoundButton) {
                     checkedAtDown = ((android.widget.CompoundButton) view).isChecked();

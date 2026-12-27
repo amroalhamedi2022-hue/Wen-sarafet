@@ -198,6 +198,7 @@ public final class MainActivity extends Activity {
     // Visual swipe dispatch is opt-in and never handles a financial action.
     // It routes only through the four ORIGINAL tab TextView click listeners.
     @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        WenTouchRipple.followPointer(getWindow().getDecorView(), event);
         if(subDrag.touch(event))return true;
         if (visualMotion.interceptSwipe(event, screenHost, activeScreen,
                         startupResolved && db != null && !subScreenVisible
@@ -846,6 +847,8 @@ public final class MainActivity extends Activity {
 
     private LinearLayout bottomNavigation(int selectedTab) {
         LinearLayout nav = Ui.row(this);
+        nav.setTag(WenScreenVisualMotion.PRIMARY_DOCK_TAG);
+        if (buildingSwipePreview) nav.setVisibility(View.INVISIBLE);
         nav.setBackground(Ui.glassChromeBackground(this, 30));
         nav.setElevation(Ui.dp(this, 3));
 

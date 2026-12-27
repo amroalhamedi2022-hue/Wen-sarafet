@@ -5,7 +5,7 @@ BASE="98c3ae03f7ab96bfb99d035bb3e04038bacf784f"
 def git(*args):return subprocess.check_output(["git",*args],cwd=ROOT,text=True)
 def present(path):return (ROOT/path).read_text(encoding="utf-8")
 prefix="app/src/main/java/app/wensarafet/tracker/"
-allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenContextualDialog","NavigationLiquidMaterial","WenLiquidFeedback","WenLiquidPhysics","WenLiquidSettings","NavigationVisualDecorator")}
+allowed={prefix+n+".java" for n in ("MainActivity","FinanceDbHelper","UndoJournal","Models","TransactionSearchRules","BackupSettingsCodec","CategoryMonthRules","CategoryMonthStore","QuickActionActivity","WidgetPhoneSuggestions","WenTouchRipple","WenScreenVisualMotion","WenContextualDialog","NavigationLiquidMaterial","WenLiquidFeedback","WenLiquidPhysics","WenLiquidSettings","NavigationVisualDecorator")}
 allowed.add("app/src/main/AndroidManifest.xml")
 allowed.add(prefix+"Ui.java")
 # Only the press binding and its now-unused import may change in Ui.
@@ -13,14 +13,14 @@ def before_press(source):
     return source.split("public static void pressAnimation(View view)",1)[0].replace("import android.view.MotionEvent;\n","")
 assert before_press(present(prefix+"Ui.java")).replace("static int mix(int from", "private static int mix(int from")==before_press(git("show",BASE+":"+prefix+"Ui.java"))
 allowed.update({"app/src/androidTest/java/app/wensarafet/tracker/Wen228InstrumentedTest.java","app/src/androidTest/java/app/wensarafet/tracker/Wen230InstrumentedTest.java"})
-allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("SplitRemainderInstrumentedTest","ThemeCatalogueInstrumentedTest","ReferenceThemesInstrumentedTest")})
+allowed.update({prefix.replace("/main/","/androidTest/")+n+".java" for n in ("SplitRemainderInstrumentedTest","WenVisualMotionInstrumentedTest","ThemeCatalogueInstrumentedTest","ReferenceThemesInstrumentedTest")})
 allowed.update({"app/src/debug/AndroidManifest.xml","app/src/debug/java/app/wensarafet/tracker/WenMotionTestHostActivity.java"})
 allowed.add("glass-engine/src/main/java/app/wensarafet/glass/GlassMotion.java")
 allowed.add("glass-engine/src/main/java/app/wensarafet/glass/WenNavigationTrack.java")
 allowed.update("app/src/main/res/raw/wen_liquid_"+n+".wav" for n in ("tap","tab","confirm","switch_on","switch_off","fab_open","fab_close","hold_1","hold_2","hold_3","hold_4","hold_5"))
 changed=set(git("diff","--name-only",BASE,"--","app/src","glass-engine").splitlines())
 assert changed<=allowed,changed-allowed
-assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 40").replace('versionName "2.2.9"','versionName "2.3.4"').replace('    implementation project(":glass-engine")\n', '    implementation project(":glass-engine")\n    implementation "androidx.dynamicanimation:dynamicanimation:1.0.0"\n')
+assert present("app/build.gradle")==git("show",BASE+":app/build.gradle").replace("versionCode 35","versionCode 41").replace('versionName "2.2.9"','versionName "2.3.5"').replace('    implementation project(":glass-engine")\n', '    implementation project(":glass-engine")\n    implementation "androidx.dynamicanimation:dynamicanimation:1.0.0"\n')
 import xml.etree.ElementTree as ET
 old=ET.fromstring(git("show",BASE+":app/src/main/AndroidManifest.xml"))
 new=ET.fromstring(present("app/src/main/AndroidManifest.xml"))

@@ -18,6 +18,7 @@ import android.os.Build;
 import android.os.PowerManager;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -42,6 +43,7 @@ final class WenContextualDialog {
     private SpringAnimation animator;
     private float progress=0f,originX,originY,scaleX=.90f,scaleY=.90f;
     private final RectF anchor=new RectF();
+    private final float[] adjacentEdges = {-1f, -1f};
     private boolean ready,closing,hasAnchor;
     private int targetX,targetY;
     private View blurredContent;
@@ -57,6 +59,7 @@ final class WenContextualDialog {
             @Override public void onBackPressed(){WenContextualDialog.this.close(null);}
 
             @Override public boolean dispatchTouchEvent(MotionEvent event) {
+                WenTouchRipple.followPointer(getWindow().getDecorView(), event);
                 return routeActionSlide(event) || super.dispatchTouchEvent(event);
             }
 
@@ -175,7 +178,21 @@ final class WenContextualDialog {
             int rw=root.getWidth(),rh=root.getHeight();
             if(rw<=0||rh<=0)return;
             int width=Math.max(1,Math.min(dp(340),rw-dp(28)));
-            int maxHeight=Math.max(1,Math.min(dp(490),rh-dp(30)));
+            int[] r=new int[2];root.getLocationOnScreen(r);
+            if(source!=null&&source.isAttachedToWindow()&&source.getWidth()>0&&source.getHeight()>0){
+                int[] a=new int[2];source.getLocationOnScreen(a);
+                anchor.set(a[0]-r[0],a[1]-r[1],a[0]-r[0]+source.getWidth(),a[1]-r[1]+source.getHeight());
+                hasAnchor=true;
+                findAdjacentEdges(r[1]);
+            }
+            float cx=hasAnchor?anchor.centerX():rw/2f,cy=hasAnchor?anchor.centerY():rh/2f;
+            int inset = dp(15), gap = dp(4);
+            boolean below = hasAnchor && cy < rh * .30f;
+            boolean above = hasAnchor && cy > rh * .70f;
+            float room = below ? rh - inset - anchor.bottom - gap
+                    : above ? anchor.top - gap - inset
+                    : 2f * Math.min(cy - inset, rh - inset - cy);
+            int maxHeight=Math.max(1,Math.min(dp(490),Math.round(room)));
             int inner=Math.max(1,width-panel.getPaddingLeft()-panel.getPaddingRight());
             int exact=View.MeasureSpec.makeMeasureSpec(inner,View.MeasureSpec.EXACTLY);
             int free=View.MeasureSpec.makeMeasureSpec(0,View.MeasureSpec.UNSPECIFIED);
@@ -187,25 +204,19 @@ final class WenContextualDialog {
             int scrollHeight=Math.max(1,Math.min(maxHeight-chrome,child==null?1:child.getMeasuredHeight()));
             content.setLayoutParams(new LinearLayout.LayoutParams(-1,scrollHeight));
             int height=Math.min(maxHeight,chrome+scrollHeight);
-            int[] r=new int[2];root.getLocationOnScreen(r);
-            if(source!=null&&source.isAttachedToWindow()&&source.getWidth()>0&&source.getHeight()>0){
-                int[] a=new int[2];source.getLocationOnScreen(a);
-                anchor.set(a[0]-r[0],a[1]-r[1],a[0]-r[0]+source.getWidth(),a[1]-r[1]+source.getHeight());
-                hasAnchor=true;
-            }
-            float cx=hasAnchor?anchor.centerX():rw/2f,cy=hasAnchor?anchor.centerY():rh/2f;
             targetX=clamp(Math.round(cx-width/2f),dp(14),rw-width-dp(14));
             float top=cy-height/2f;
             // Upper controls open downward; lower controls open upward; middle controls expand both ways.
-            if(hasAnchor&&cy<rh*.30f)top=anchor.bottom+dp(4);
-            else if(hasAnchor&&cy>rh*.70f)top=anchor.top-height-dp(4);
+            if(below)top=anchor.bottom+gap;
+            else if(above)top=anchor.top-height-gap;
             targetY=clamp(Math.round(top),dp(15),rh-height-dp(15));
             FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(width,height,Gravity.TOP|Gravity.LEFT);
             p.leftMargin=targetX;p.topMargin=targetY;panel.setLayoutParams(p);
             if(hasAnchor){
                 scaleX=Math.max(.12f,Math.min(1f,anchor.width()/width));
                 scaleY=Math.max(.12f,Math.min(1f,anchor.height()/height));
-                originX=cx-targetX-width/2f;originY=cy-targetY-height/2f;
+                float joinY = below ? anchor.bottom : above ? anchor.top : cy;
+                originX=cx-targetX-width/2f;originY=joinY-targetY-height/2f;
             }
             ready=true;apply(0f);animate(1f,null);
         };
@@ -219,6 +230,20 @@ final class WenContextualDialog {
         });
         if(Build.VERSION.SDK_INT>=34)w.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,new Gesture());
         else if(Build.VERSION.SDK_INT>=33)w.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT,()->close(null));
+    }
+    private void findAdjacentEdges(int rootTop) {
+        if (!(source.getParent() instanceof ViewGroup)) return;
+        ViewGroup siblings = (ViewGroup) source.getParent();
+        int[] position = new int[2];
+        for (int i = 0; i < siblings.getChildCount(); i++) {
+            View sibling = siblings.getChildAt(i);
+            if (sibling == source || !sibling.isShown() || sibling.getHeight() == 0) continue;
+            sibling.getLocationOnScreen(position);
+            float top = position[1] - rootTop, bottom = top + sibling.getHeight();
+            if (bottom <= anchor.top && bottom > adjacentEdges[0]) adjacentEdges[0] = bottom;
+            if (top >= anchor.bottom && (adjacentEdges[1] < 0f || top < adjacentEdges[1]))
+                adjacentEdges[1] = top;
+        }
     }
     private View actionAt(float x, float y) {
         if (!(footer instanceof LinearLayout) || !ready || closing || progress < .96f) return null;
@@ -252,8 +277,8 @@ final class WenContextualDialog {
         float v=Math.max(0f,Math.min(1f,value));
         panel.setScaleX(scaleX+(1f-scaleX)*value);panel.setScaleY(scaleY+(1f-scaleY)*value);
         panel.setTranslationX(originX*(1f-v));panel.setTranslationY(originY*(1f-v));
-        panel.setAlpha(Math.min(1f,Math.max(0f,(v-.24f)*2.2f)));
-        root.setBackgroundColor(Color.argb((int)(105*v),0,0,0));root.invalidate();
+        panel.setAlpha(Math.min(1f,Math.max(0f,(v-.34f)*2.5f)));
+        root.setBackgroundColor(Color.argb((int)(65*v),0,0,0));root.invalidate();
     }
     private void stopAnimation(){
         SpringAnimation running = animator;
@@ -267,7 +292,7 @@ final class WenContextualDialog {
         animator = running;
         running.setMinimumVisibleChange(.002f);
         running.setSpring(new SpringForce(target)
-                .setStiffness(450f).setDampingRatio(.78f));
+                .setStiffness(340f).setDampingRatio(.72f));
         running.addUpdateListener((animation, value, velocity) -> {
             if (animator == running) apply(Math.max(0f, Math.min(1.06f, value)));
         });
@@ -290,7 +315,7 @@ final class WenContextualDialog {
     // The surface and its connector share one signed-distance boundary.
     static final String POPUP_SDF =
             "uniform float4 panel; uniform float2 source; uniform float radius; " +
-            "uniform float bridge; uniform float density; uniform float opacity; " +
+            "uniform float bridge; uniform float density; uniform float opacity; uniform float2 neighbors; " +
             "layout(color) uniform half4 tone; " +
             "float rounded(float2 p, float2 h, float r) {" +
             "  float2 q = abs(p) - h + r;" +
@@ -306,13 +331,17 @@ final class WenContextualDialog {
             "  if (bridge > 0.01) {" +
             "    float2 delta = panel.xy - source;" +
             "    float t = clamp(dot(p-source,delta) / max(dot(delta,delta),1.0),0.0,1.0);" +
-            "    float neck = length(p-source-t*delta) - 5.0*density*bridge;" +
-            "    d = smoothUnion(d, neck, max(0.1, 12.0*density*bridge));" +
+            "    float neckWidth = (3.0 + 6.0 * abs(2.0*t-1.0))*density*bridge;" +
+            "    float neck = length(p-source-t*delta) - neckWidth;" +
+            "    d = smoothUnion(d, neck, max(0.1, 15.0*density*bridge));" +
             "  }" +
             "  float edge = 1.0 - smoothstep(-0.65*density, 0.65*density,d);" +
             "  float rim = smoothstep(-2.0*density, 0.0,d);" +
             "  float topside = 1.0 - clamp((offset.y / max(panel.w,1.0)+1.0)*0.5,0.0,1.0);" +
-            "  half3 color = mix(tone.rgb, half3(1.0), half(rim*(0.12+0.25*topside)));" +
+            "  float nearest = min(neighbors.x < 0.0 ? 9999.0 : abs(p.y-neighbors.x)," +
+            "                      neighbors.y < 0.0 ? 9999.0 : abs(p.y-neighbors.y));" +
+            "  float contact = bridge * (1.0-smoothstep(0.0,22.0*density,nearest));" +
+            "  half3 color = mix(tone.rgb, half3(1.0), half(rim*(0.09+0.22*topside+0.13*contact)));" +
             "  half a = half(edge*opacity);" +
             "  return half4(color*a,a);" +
             "}";
@@ -352,6 +381,7 @@ final class WenContextualDialog {
                     shader.setFloatUniform("bridge", neck);
                     shader.setFloatUniform("density", density);
                     shader.setFloatUniform("opacity", alpha);
+                    shader.setFloatUniform("neighbors", adjacentEdges);
                     shader.setColorUniform("tone", tone);
                     paint.setColor(Color.WHITE);
                     paint.setShader(shader);
