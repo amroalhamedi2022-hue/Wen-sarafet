@@ -1,0 +1,40 @@
+name: Wen 2.4 runtime and visual QA
+on:
+  push:
+    branches: ["qa/wen-240-runtime-20270102"]
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  device:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assemble and verify QA APK
+        run: |
+          cat apk-parts/part-* > wen-2.4.apk
+          echo 'e181908f0eb6536151d60a936f0f86ee2403bee0c3cfb2632149bd7967e3b9aa  wen-2.4.apk' | sha256sum -c -
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          ram-size: 3072M
+          heap-size: 512M
+          disk-size: 1536M
+          sdcard-path-or-size: 128M
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          disable-animations: false
+          emulator-boot-timeout: 600
+          script: python3 qa.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wen-2.4-device-evidence
+          path: evidence/
